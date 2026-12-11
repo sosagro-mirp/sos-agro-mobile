@@ -3,13 +3,20 @@ import { Pressable, ScrollView, StyleSheet, View } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ChevronLeft, WifiOff } from "lucide-react-native";
-import { getSurveyResponses } from "../../src/api/surveys";
+import { getSurveyResponsesDetail } from "../../src/api/surveys";
 import { instrumentCacheStorage } from "../../src/storage/instrumentCache";
 import { secureStorage } from "../../src/storage/secureStorage";
 import { surveyDraftStore } from "../../src/storage/surveyDraftStore";
 import { useSyncStatusStore } from "../../src/store/useSyncStatusStore";
 import { buildReadOnlyAnswers, MISSING_OPTION_LABEL } from "../../src/lib/buildReadOnlyAnswers";
 import { groupRemoteResponses } from "../../src/lib/groupRemoteResponses";
+import {
+  CORRECTED_BY_TEAM_LABEL,
+  chooseCompletedSurveySource,
+  needsRemoteForCorrections,
+  type ChosenSection,
+  type RemoteCompletedDetail,
+} from "../../src/lib/completedSurveySource";
 import { formatCompletedDate } from "../../src/components/completed/CompletedSurveyCard";
 import { AppText } from "../../src/components/common/AppText";
 import { EmptyState } from "../../src/components/common/EmptyState";
@@ -32,7 +39,7 @@ interface DetailSection {
 
 type DetailState =
   | { kind: "loading" }
-  | { kind: "ready"; sections: DetailSection[] }
+  | { kind: "ready"; sections: ChosenSection[] }
   | { kind: "unavailable"; reason: "offline" | "error" };
 
 /**
@@ -92,40 +99,51 @@ export default function CompletedSurveyDetailScreen() {
       return sections;
     }
 
-    async function loadRemote(): Promise<DetailSection[] | null> {
+    async function loadRemote(): Promise<RemoteCompletedDetail | null> {
       if (!remoteId || !isOnline) return null;
-      const rows = await getSurveyResponses(remoteId);
-      return groupRemoteResponses(rows).map((s) => ({
-        sectionId: s.sectionId,
-        title: s.sectionTitle,
-        rows: s.rows,
-      }));
+      const { correctionRevision, rows } = await getSurveyResponsesDetail(remoteId);
+      return {
+        correctionRevision,
+        // Spec 118 — las filas de una pregunta corregida traen `corrected`.
+        correctedQuestionIds: [...new Set(rows.filter((r) => r.corrected).map((r) => r.questionId))],
+        sections: groupRemoteResponses(rows).map((s) => ({
+          sectionId: s.sectionId,
+          title: s.sectionTitle,
+          rows: s.rows,
+        })),
+      };
     }
 
     (async () => {
-      let sections: DetailSection[] | null = null;
+      let local: DetailSection[] | null = null;
+      let remote: RemoteCompletedDetail | null = null;
       let remoteFailed = false;
       try {
-        sections = await loadLocal();
+        local = await loadLocal();
       } catch {
-        sections = null;
+        local = null;
       }
-      if (!sections) {
+      // Spec 118 (D13): con id del servidor y conexión se consulta el servidor
+      // aunque haya copia local, por si el equipo corrigió respuestas; sin copia
+      // local es el camino de siempre.
+      if (!local || needsRemoteForCorrections({ hasRemoteId: !!remoteId, isOnline })) {
         try {
-          sections = await loadRemote();
+          remote = await loadRemote();
         } catch {
-          sections = null;
+          remote = null;
+          // Un fallo del servidor con copia local no es un error para el usuario.
           remoteFailed = true;
         }
       }
-      if (!sections && localFallback) sections = localFallback;
+      if (!local && localFallback) local = localFallback;
+      const chosen = chooseCompletedSurveySource({ local, remote, isOnline });
       if (cancelled) return;
       // «Sin conexión» solo si de verdad no se intentó la red; con conexión y un
       // 404/5xx del servidor el mensaje es otro.
       setState(
-        sections
-          ? { kind: "ready", sections }
-          : { kind: "unavailable", reason: remoteFailed && isOnline ? "error" : "offline" },
+        chosen.source === "unavailable"
+          ? { kind: "unavailable", reason: remoteFailed && isOnline ? "error" : "offline" }
+          : { kind: "ready", sections: chosen.sections },
       );
     })();
 
@@ -188,6 +206,7 @@ export default function CompletedSurveyDetailScreen() {
                   <View key={row.questionId} style={[styles.row, index > 0 && styles.rowDivider]}>
                     <AppText style={styles.question}>{row.questionText}</AppText>
                     <AppText style={styles.answer}>{row.displayValue}</AppText>
+                    {row.corrected ? <AppText style={styles.correctedBadge}>{CORRECTED_BY_TEAM_LABEL}</AppText> : null}
                   </View>
                 ))}
               </View>
@@ -230,6 +249,7 @@ function createStyles(colors: ThemeColors) {
     row: { padding: 14, gap: 4 },
     rowDivider: { borderTopWidth: 1, borderTopColor: colors.border },
     question: { fontSize: 11.5, fontFamily: Fonts.regular, color: colors.textMuted, lineHeight: 17 },
+    correctedBadge: { fontSize: 11.5, fontFamily: Fonts.medium, color: colors.textMuted },
     answer: { fontSize: 14.5, fontFamily: Fonts.medium, color: colors.textPrimary, lineHeight: 20 },
   });
 }
