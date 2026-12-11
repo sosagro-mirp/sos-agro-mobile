@@ -8,7 +8,10 @@ import { instrumentCacheStorage } from "../../src/storage/instrumentCache";
 import { secureStorage } from "../../src/storage/secureStorage";
 import { surveyDraftStore } from "../../src/storage/surveyDraftStore";
 import { useSyncStatusStore } from "../../src/store/useSyncStatusStore";
-import { buildReadOnlyAnswers, MISSING_OPTION_LABEL } from "../../src/lib/buildReadOnlyAnswers";
+import {
+  buildReadOnlyAnswers,
+  MISSING_OPTION_LABEL,
+} from "../../src/lib/buildReadOnlyAnswers";
 import { groupRemoteResponses } from "../../src/lib/groupRemoteResponses";
 import {
   CORRECTED_BY_TEAM_LABEL,
@@ -65,7 +68,8 @@ export default function CompletedSurveyDetailScreen() {
   const [state, setState] = useState<DetailState>({ kind: "loading" });
 
   const localId = params.source === "local" ? params.id : undefined;
-  const remoteId = params.surveyId ?? (params.source === "remote" ? params.id : undefined);
+  const remoteId =
+    params.surveyId ?? (params.source === "remote" ? params.id : undefined);
 
   useEffect(() => {
     let cancelled = false;
@@ -84,14 +88,19 @@ export default function CompletedSurveyDetailScreen() {
       if (draft.ownerUserId && draft.ownerUserId !== activeUserId) return null;
       const instrument = await instrumentCacheStorage.get(draft.instrumentId);
       if (!instrument) return null;
-      const sections = buildReadOnlyAnswers(instrument.sections, draft.answers).map((s) => ({
+      const sections = buildReadOnlyAnswers(
+        instrument.sections,
+        draft.answers,
+      ).map((s) => ({
         sectionId: s.sectionId,
         title: s.sectionName,
         rows: s.rows,
       }));
       // Una opción «Otro» ya sincronizada por una versión anterior perdió su
       // texto y su id no está en la caché: con conexión, el servidor la resuelve.
-      const hasUnresolved = sections.some((sec) => sec.rows.some((r) => r.displayValue.includes(MISSING_OPTION_LABEL)));
+      const hasUnresolved = sections.some((sec) =>
+        sec.rows.some((r) => r.displayValue.includes(MISSING_OPTION_LABEL)),
+      );
       if (hasUnresolved && remoteId && isOnline) {
         localFallback = sections;
         return null;
@@ -101,11 +110,14 @@ export default function CompletedSurveyDetailScreen() {
 
     async function loadRemote(): Promise<RemoteCompletedDetail | null> {
       if (!remoteId || !isOnline) return null;
-      const { correctionRevision, rows } = await getSurveyResponsesDetail(remoteId);
+      const { correctionRevision, rows } =
+        await getSurveyResponsesDetail(remoteId);
       return {
         correctionRevision,
         // Spec 118 — las filas de una pregunta corregida traen `corrected`.
-        correctedQuestionIds: [...new Set(rows.filter((r) => r.corrected).map((r) => r.questionId))],
+        correctedQuestionIds: [
+          ...new Set(rows.filter((r) => r.corrected).map((r) => r.questionId)),
+        ],
         sections: groupRemoteResponses(rows).map((s) => ({
           sectionId: s.sectionId,
           title: s.sectionTitle,
@@ -123,26 +135,40 @@ export default function CompletedSurveyDetailScreen() {
       } catch {
         local = null;
       }
-      // Spec 118 (D13): con id del servidor y conexión se consulta el servidor
-      // aunque haya copia local, por si el equipo corrigió respuestas; sin copia
-      // local es el camino de siempre.
-      if (!local || needsRemoteForCorrections({ hasRemoteId: !!remoteId, isOnline })) {
+      const wantsRemote =
+        !local ||
+        needsRemoteForCorrections({ hasRemoteId: !!remoteId, isOnline });
+      // Con copia local buena se muestra de inmediato y el servidor, si trae
+      // correcciones, la reemplaza después: no se espera la red para pintar.
+      if (local && wantsRemote && !cancelled) {
+        const first = chooseCompletedSurveySource({
+          local,
+          remote: null,
+          isOnline,
+        });
+        if (first.source !== "unavailable")
+          setState({ kind: "ready", sections: first.sections });
+      }
+      if (wantsRemote) {
         try {
           remote = await loadRemote();
         } catch {
           remote = null;
-          // Un fallo del servidor con copia local no es un error para el usuario.
           remoteFailed = true;
         }
       }
-      if (!local && localFallback) local = localFallback;
+      // La copia con «Otro» sin resolver solo sirve si el servidor no respondió.
+      if (!local && !remote && localFallback) local = localFallback;
       const chosen = chooseCompletedSurveySource({ local, remote, isOnline });
       if (cancelled) return;
       // «Sin conexión» solo si de verdad no se intentó la red; con conexión y un
       // 404/5xx del servidor el mensaje es otro.
       setState(
         chosen.source === "unavailable"
-          ? { kind: "unavailable", reason: remoteFailed && isOnline ? "error" : "offline" }
+          ? {
+              kind: "unavailable",
+              reason: remoteFailed && isOnline ? "error" : "offline",
+            }
           : { kind: "ready", sections: chosen.sections },
       );
     })();
@@ -153,8 +179,12 @@ export default function CompletedSurveyDetailScreen() {
   }, [localId, remoteId, isOnline]);
 
   const date =
-    params.date && (params.dateSource === "local" || params.dateSource === "server")
-      ? formatCompletedDate({ date: params.date, dateSource: params.dateSource })
+    params.date &&
+    (params.dateSource === "local" || params.dateSource === "server")
+      ? formatCompletedDate({
+          date: params.date,
+          dateSource: params.dateSource,
+        })
       : null;
 
   return (
@@ -200,13 +230,24 @@ export default function CompletedSurveyDetailScreen() {
         ) : (
           state.sections.map((section) => (
             <View key={section.sectionId} style={styles.section}>
-              <AppText style={styles.sectionTitle}>{section.title.toUpperCase()}</AppText>
+              <AppText style={styles.sectionTitle}>
+                {section.title.toUpperCase()}
+              </AppText>
               <View style={styles.card}>
                 {section.rows.map((row, index) => (
-                  <View key={row.questionId} style={[styles.row, index > 0 && styles.rowDivider]}>
-                    <AppText style={styles.question}>{row.questionText}</AppText>
+                  <View
+                    key={row.questionId}
+                    style={[styles.row, index > 0 && styles.rowDivider]}
+                  >
+                    <AppText style={styles.question}>
+                      {row.questionText}
+                    </AppText>
                     <AppText style={styles.answer}>{row.displayValue}</AppText>
-                    {row.corrected ? <AppText style={styles.correctedBadge}>{CORRECTED_BY_TEAM_LABEL}</AppText> : null}
+                    {row.corrected ? (
+                      <AppText style={styles.correctedBadge}>
+                        {CORRECTED_BY_TEAM_LABEL}
+                      </AppText>
+                    ) : null}
                   </View>
                 ))}
               </View>
@@ -231,14 +272,33 @@ function createStyles(colors: ThemeColors) {
       borderBottomWidth: 1,
       borderBottomColor: colors.border,
     },
-    backBtn: { width: 48, height: 48, alignItems: "center", justifyContent: "center" },
+    backBtn: {
+      width: 48,
+      height: 48,
+      alignItems: "center",
+      justifyContent: "center",
+    },
     headerText: { flex: 1, minWidth: 0 },
-    title: { fontSize: 16, fontFamily: Fonts.extraBold, color: colors.textPrimary },
-    subtitle: { fontSize: 11.5, fontFamily: Fonts.regular, color: colors.textMuted, marginTop: 2 },
+    title: {
+      fontSize: 16,
+      fontFamily: Fonts.extraBold,
+      color: colors.textPrimary,
+    },
+    subtitle: {
+      fontSize: 11.5,
+      fontFamily: Fonts.regular,
+      color: colors.textMuted,
+      marginTop: 2,
+    },
     content: { padding: 14, gap: 16, flexGrow: 1 },
     skeletons: { gap: 12 },
     section: { gap: 8 },
-    sectionTitle: { fontSize: 10, fontFamily: Fonts.extraBold, color: colors.textMuted, letterSpacing: 0.6 },
+    sectionTitle: {
+      fontSize: 10,
+      fontFamily: Fonts.extraBold,
+      color: colors.textMuted,
+      letterSpacing: 0.6,
+    },
     card: {
       backgroundColor: colors.surface,
       borderRadius: 12,
@@ -248,8 +308,22 @@ function createStyles(colors: ThemeColors) {
     },
     row: { padding: 14, gap: 4 },
     rowDivider: { borderTopWidth: 1, borderTopColor: colors.border },
-    question: { fontSize: 11.5, fontFamily: Fonts.regular, color: colors.textMuted, lineHeight: 17 },
-    correctedBadge: { fontSize: 11.5, fontFamily: Fonts.medium, color: colors.textMuted },
-    answer: { fontSize: 14.5, fontFamily: Fonts.medium, color: colors.textPrimary, lineHeight: 20 },
+    question: {
+      fontSize: 11.5,
+      fontFamily: Fonts.regular,
+      color: colors.textMuted,
+      lineHeight: 17,
+    },
+    correctedBadge: {
+      fontSize: 11.5,
+      fontFamily: Fonts.medium,
+      color: colors.textMuted,
+    },
+    answer: {
+      fontSize: 14.5,
+      fontFamily: Fonts.medium,
+      color: colors.textPrimary,
+      lineHeight: 20,
+    },
   });
 }
