@@ -93,3 +93,11 @@ export const getSurveyResponses = async (surveyId: string): Promise<RemoteSurvey
   const body = await httpClient.get<SurveyResponsesBody>(endpoints.surveyResponses(surveyId));
   return body.responses ?? [];
 };
+
+/** Respuestas con la revisión de correcciones (spec 118, D13). */
+export const getSurveyResponsesDetail = async (
+  surveyId: string,
+): Promise<{ correctionRevision: number; rows: RemoteSurveyResponseRow[] }> => {
+  const body = await httpClient.get<SurveyResponsesBody>(endpoints.surveyResponses(surveyId));
+  return { correctionRevision: body.correctionRevision ?? 0, rows: body.responses ?? [] };
+};

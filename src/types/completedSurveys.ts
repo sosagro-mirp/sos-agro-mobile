@@ -39,6 +39,8 @@ export interface RemoteSurveyResponseRow {
   booleanValue: boolean | null;
   optionText: string | null;
   hasAttachment: boolean;
+  /** Spec 118 — la respuesta fue corregida por el equipo tras sincronizar. */
+  corrected?: boolean;
 }
 
 /** Cuerpo de `GET /api/surveys/:id/responses` (el arreglo viene dentro de `responses`). */
@@ -46,5 +48,7 @@ export interface SurveyResponsesBody {
   surveyId: string;
   instrumentName: string;
   syncedAt: string | null;
+  /** Spec 118 — 0 si nunca se corrigió; ausente en servidores anteriores. */
+  correctionRevision?: number;
   responses: RemoteSurveyResponseRow[];
 }
