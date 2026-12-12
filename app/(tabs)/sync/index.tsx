@@ -318,11 +318,14 @@ export default function SyncScreen() {
     setRetryingMediaId(entry.id);
     try {
       await MediaUploadService.retryEntry(entry.id, entry.questionId, entry.surveyId);
-      await refreshData();
     } catch (err) {
       const message = err instanceof Error ? err.message : 'No se pudo reintentar el adjunto.';
       showSnackbar({ message, variant: 'error' });
     } finally {
+      // Spec 119 (ronda test-119, TC-119-003): también tras un error. Un rechazo
+      // al ligar la respuesta llega con la foto ya subida (`uploaded`), así que
+      // la lista de fallidos cambió aunque el reintento no saliera bien.
+      await refreshData().catch((e) => logger.error('[Sync] refreshData failed', e));
       setRetryingMediaId(null);
     }
   };

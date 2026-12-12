@@ -27,15 +27,17 @@ interface ConfirmUploadResponse {
 // recibir al reintentar un adjunto. Mensajes en español y sin ids: el snackbar
 // de la pestaña Sincronizar muestra `error.message` tal cual.
 const RETRY_REJECTION_MESSAGES: Record<string, string> = {
-  ATTACHMENT_MISMATCH: 'El adjunto no corresponde a esta pregunta de la encuesta; no se puede ligar.',
+  ATTACHMENT_MISMATCH: 'El adjunto no corresponde a esta pregunta de la encuesta.',
   ATTACHMENT_ALREADY_LINKED: 'Este adjunto ya está ligado a otra respuesta de la encuesta.',
   QUESTION_NOT_IN_SURVEY: 'La pregunta de este adjunto ya no pertenece al instrumento de la encuesta.',
   PUBLIC_SURVEY_NOT_WRITABLE: 'Esta encuesta no admite adjuntos desde la app.',
 };
 // El 404 llega con el archivo ya subido (la entrada quedó `uploaded` y sale de
 // la lista de fallidos), así que no se ofrece reintentar: queda para el admin.
+// El snackbar muestra dos líneas (`Snackbar.tsx`, `numberOfLines={2}`): estos
+// textos se mantienen por debajo de ~78 caracteres (ronda test-119, TC-119-003).
 const RETRY_NOT_FOUND_MESSAGE =
-  'La foto se subió, pero no se pudo ligar porque la encuesta pertenece a otro encuestador. Avisa al administrador.';
+  'Foto subida pero sin ligar: es de otro encuestador. Avisa al administrador.';
 
 function errorCode(body: unknown): string | undefined {
   if (body && typeof body === 'object' && 'code' in body) {
