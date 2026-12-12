@@ -202,3 +202,62 @@ describe('MediaUploadService — token del dueño y 401 (spec 86)', () => {
     expect(mediaUploadQueueStorage.resetInFlightToRetry).toHaveBeenCalled();
   });
 });
+
+
+// ─── Spec 119 (D8): respuestas del individual endurecido ──────────────────────
+//
+// `spec/119_integridad_escritura_respuestas.md`. NACEN EN ROJO: hoy retryEntry
+// deja pasar cualquier error de createResponse tal cual (el 409 sale como
+// fallo y los 404/400 muestran el mensaje crudo del backend en el snackbar).
+
+describe('MediaUploadService.retryEntry — spec 119', () => {
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const { ServerError } = require('../api/httpErrors') as typeof import('../api/httpErrors');
+
+  const arrangeUploaded = () => {
+    mockGetBackendSurveyId.mockResolvedValue(REAL_SURVEY_ID);
+    mockDequeueNextPending.mockResolvedValueOnce(pendingEntry()).mockResolvedValueOnce(null);
+    mockGetUploadedForSurvey.mockResolvedValue([{ questionId: 'q1', attachmentId: 'attach-1' }]);
+  };
+
+  it('C17 — un 409 RESPONSE_ALREADY_EXISTS cuenta como éxito', async () => {
+    arrangeUploaded();
+    mockCreateResponse.mockRejectedValueOnce(
+      new ServerError(409, 'Response already exists', {
+        statusCode: 409,
+        code: 'RESPONSE_ALREADY_EXISTS',
+      }),
+    );
+
+    await expect(
+      MediaUploadService.retryEntry('media-1', 'q1', LOCAL_SURVEY_ID),
+    ).resolves.toBeUndefined();
+  });
+
+  it.each([
+    [404, undefined, 'Survey not found'],
+    [400, 'ATTACHMENT_MISMATCH', 'Attachment does not belong to this survey and question'],
+    [400, 'ATTACHMENT_ALREADY_LINKED', 'Attachment already linked to another response'],
+    [400, 'QUESTION_NOT_IN_SURVEY', 'Question not in survey'],
+    [400, 'PUBLIC_SURVEY_NOT_WRITABLE', 'Public survey'],
+  ])(
+    'C18 — un %i %s se traduce a un mensaje en español, sin ids ni el texto del backend',
+    async (status, code, backendMessage) => {
+      arrangeUploaded();
+      mockCreateResponse.mockRejectedValueOnce(
+        new ServerError(status, backendMessage, { statusCode: status, message: backendMessage, code }),
+      );
+
+      const error = await MediaUploadService.retryEntry('media-1', 'q1', LOCAL_SURVEY_ID).then(
+        () => null,
+        (e: unknown) => e as Error,
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      expect(error!.message).not.toBe(backendMessage);
+      expect(error!.message).not.toMatch(/attach-1|real-survey-uuid|local_survey_/);
+      // En español: nombra la encuesta, el adjunto, la pregunta o el encuestador.
+      expect(error!.message).toMatch(/encuesta|adjunto|pregunta|encuestador/i);
+    },
+  );
+});
