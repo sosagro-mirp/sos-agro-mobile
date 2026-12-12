@@ -32,8 +32,10 @@ const RETRY_REJECTION_MESSAGES: Record<string, string> = {
   QUESTION_NOT_IN_SURVEY: 'La pregunta de este adjunto ya no pertenece al instrumento de la encuesta.',
   PUBLIC_SURVEY_NOT_WRITABLE: 'Esta encuesta no admite adjuntos desde la app.',
 };
+// El 404 llega con el archivo ya subido (la entrada quedó `uploaded` y sale de
+// la lista de fallidos), así que no se ofrece reintentar: queda para el admin.
 const RETRY_NOT_FOUND_MESSAGE =
-  'Esta encuesta no está disponible para el encuestador con el que se reintenta. Pide a quien la hizo que inicie sesión y vuelva a intentarlo.';
+  'La foto se subió, pero no se pudo ligar porque la encuesta pertenece a otro encuestador. Avisa al administrador.';
 
 function errorCode(body: unknown): string | undefined {
   if (body && typeof body === 'object' && 'code' in body) {

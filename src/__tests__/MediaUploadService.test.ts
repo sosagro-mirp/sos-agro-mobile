@@ -260,4 +260,14 @@ describe('MediaUploadService.retryEntry — spec 119', () => {
       expect(error!.message).toMatch(/encuesta|adjunto|pregunta|encuestador/i);
     },
   );
+
+  it('un 401 del POST de la respuesta se relanza sin traducir', async () => {
+    arrangeUploaded();
+    const authError = new AuthRequiredError({ kind: 'expired', token: 't', serverDateMs: Date.now() });
+    mockCreateResponse.mockRejectedValueOnce(authError);
+
+    await expect(
+      MediaUploadService.retryEntry('media-1', 'q1', LOCAL_SURVEY_ID),
+    ).rejects.toBe(authError);
+  });
 });
