@@ -6,6 +6,7 @@ import { httpClient, NetworkError, type RequestOptions } from '../api/httpClient
 import { resolveSyncErrorAction } from '../lib/syncErrorAction';
 import { endpoints } from '../api/endpoints';
 import { createResponse } from '../api/responses';
+import { ServerError } from '../api/httpErrors';
 import { logger } from '../lib/logger';
 import { captureError } from '../lib/sentry';
 import { useSyncStatusStore } from '../store/useSyncStatusStore';
@@ -20,6 +21,30 @@ interface PresignedUrlResponse {
 interface ConfirmUploadResponse {
   attachmentId: string;
   publicUrl: string;
+}
+
+// Spec 119 (D8): rechazos de POST /api/responses que el encuestador puede
+// recibir al reintentar un adjunto. Mensajes en español y sin ids: el snackbar
+// de la pestaña Sincronizar muestra `error.message` tal cual.
+const RETRY_REJECTION_MESSAGES: Record<string, string> = {
+  ATTACHMENT_MISMATCH: 'El adjunto no corresponde a esta pregunta de la encuesta.',
+  ATTACHMENT_ALREADY_LINKED: 'Este adjunto ya está ligado a otra respuesta de la encuesta.',
+  QUESTION_NOT_IN_SURVEY: 'La pregunta de este adjunto ya no pertenece al instrumento de la encuesta.',
+  PUBLIC_SURVEY_NOT_WRITABLE: 'Esta encuesta no admite adjuntos desde la app.',
+};
+// El 404 llega con el archivo ya subido (la entrada quedó `uploaded` y sale de
+// la lista de fallidos), así que no se ofrece reintentar: queda para el admin.
+// El snackbar muestra dos líneas (`Snackbar.tsx`, `numberOfLines={2}`): estos
+// textos se mantienen por debajo de ~78 caracteres (ronda test-119, TC-119-003).
+const RETRY_NOT_FOUND_MESSAGE =
+  'Foto subida pero sin ligar: es de otro encuestador. Avisa al administrador.';
+
+function errorCode(body: unknown): string | undefined {
+  if (body && typeof body === 'object' && 'code' in body) {
+    const code = (body as { code?: unknown }).code;
+    return typeof code === 'string' ? code : undefined;
+  }
+  return undefined;
 }
 
 function generateId(): string {
@@ -181,7 +206,8 @@ class MediaUploadServiceClass {
   // /responses/batch: ResponsesService.createMany is idempotent per survey
   // — it no-ops (returns existing rows, inserts nothing) once the survey
   // already has *any* response, which retryEntry's target survey always
-  // does by definition. The single-response endpoint has no such guard.
+  // does by definition. The single-response endpoint instead creates the
+  // answer only if that question has none yet (spec 119).
   async retryEntry(entryId: string, questionId: string, localSurveyId: string): Promise<void> {
     const realSurveyId = await surveyDraftStore.getBackendSurveyId(localSurveyId);
     if (!realSurveyId) {
@@ -211,10 +237,27 @@ class MediaUploadServiceClass {
     // of the "failed" list the sync UI surfaces, so there's no retry
     // affordance left for the still-unlinked attachment. Narrow window;
     // recoverable today only via `GET /surveys/:id/media-attachments`.
-    await createResponse(
-      { surveyId: realSurveyId, questionId, attachmentId },
-      ...(opts ? [opts] : []),
-    );
+    try {
+      await createResponse(
+        { surveyId: realSurveyId, questionId, attachmentId },
+        ...(opts ? [opts] : []),
+      );
+    } catch (error) {
+      if (error instanceof ServerError) {
+        const code = errorCode(error.body);
+        // Spec 119 (D2/D8): la pregunta ya tiene respuesta en el servidor, así
+        // que no hay nada que ligar; el reintento cuenta como hecho.
+        if (error.status === 409 && code === 'RESPONSE_ALREADY_EXISTS') {
+          logger.info(`[MediaUpload] retry ${entryId}: response already on the server`);
+          return;
+        }
+        if (error.status === 404) throw new Error(RETRY_NOT_FOUND_MESSAGE);
+        if (error.status === 400 && code && RETRY_REJECTION_MESSAGES[code]) {
+          throw new Error(RETRY_REJECTION_MESSAGES[code]);
+        }
+      }
+      throw error;
+    }
   }
 }
 
