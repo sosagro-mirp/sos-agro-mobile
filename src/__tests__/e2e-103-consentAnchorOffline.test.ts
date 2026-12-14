@@ -136,12 +136,10 @@ jest.mock('../api/farmPlots', () => ({ createFarmPlot: jest.fn() }));
 jest.mock('../storage/instrumentCache', () => ({ instrumentCacheStorage: { get: jest.fn() } }));
 jest.mock('../api/responses', () => ({ submitResponsesBatch: jest.fn() }));
 jest.mock('../api/surveys', () => ({ markSurveyAsSynced: jest.fn(), createSurvey: jest.fn(), skipStepApi: jest.fn(), getSurveyExtraction: jest.fn() }));
-jest.mock('../api/campaignSessions', () => ({ markSessionAsSynced: jest.fn(), createCampaignSession: jest.fn() }));
 jest.mock('../api/farmers', () => {
   const actual = jest.requireActual('../api/farmers');
   return { extractFarmer: jest.fn(), extractCrops: jest.fn(), DocumentIdCollisionError: actual.DocumentIdCollisionError };
 });
-jest.mock('../storage/sessionCropsStorage', () => ({ sessionCropsStorage: { save: jest.fn(), get: jest.fn().mockResolvedValue([]) } }));
 jest.mock('../store/useSyncStatusStore', () => ({ useSyncStatusStore: { getState: jest.fn() } }));
 jest.mock('../lib/flattenSections', () => ({ flattenSections: jest.fn() }));
 jest.mock('../lib/buildResponsesPayload', () => ({ buildResponsesPayload: jest.fn() }));
@@ -167,9 +165,13 @@ jest.mock('../store/useChangeRequestStore', () => ({
   useChangeRequestStore: { getState: jest.fn().mockReturnValue({ loadAll: jest.fn().mockResolvedValue(undefined), setHasNewResolved: jest.fn() }) },
 }));
 jest.mock('../store/useAuthStore', () => ({ useAuthStore: { getState: jest.fn().mockReturnValue({ token: 'test-token' }) } }));
-jest.mock('../store/useCampaignSessionStore', () => ({ useCampaignSessionStore: { getState: jest.fn() } }));
 jest.mock('../lib/sentry', () => ({ captureError: jest.fn() }));
 jest.mock('../sync/MediaUploadService', () => ({ MediaUploadService: { processPendingForSurvey: jest.fn().mockResolvedValue({}) } }));
+// Spec 104 (etapa C) — el productor de una sesión heredada se lee de SQLite.
+jest.mock('../sync/legacyCampaignIngest', () => ({
+  ...jest.requireActual('../sync/legacyCampaignIngest'),
+  findLegacySessionFarmerId: jest.fn().mockResolvedValue(null),
+}));
 
 // ─── SUT e imports ───────────────────────────────────────────────────────────
 
@@ -179,8 +181,8 @@ import { surveyDraftStore } from '../storage/surveyDraftStore';
 import { consentRecordStore } from '../storage/consentRecordStore';
 import { submitConsent } from '../api/consents';
 import { useSyncStatusStore } from '../store/useSyncStatusStore';
-import { useCampaignSessionStore } from '../store/useCampaignSessionStore';
 import { pendingSessionStorage } from '../storage/pendingSessions';
+import { findLegacySessionFarmerId, LEGACY_CONSENT_WITHOUT_FARMER } from '../sync/legacyCampaignIngest';
 
 function loadExport<T>(modulePath: string, name: string): T {
   let mod: Record<string, unknown>;
@@ -258,13 +260,6 @@ beforeEach(() => {
     markSyncCompleted: jest.fn(),
     refreshPendingCount: jest.fn().mockResolvedValue(undefined),
   });
-  (useCampaignSessionStore.getState as jest.Mock).mockReturnValue({
-    localSessionId: null,
-    localFarmerId: null,
-    injectionPhase: 'none',
-    resolveSession: jest.fn(),
-    resolveFarmer: jest.fn(),
-  });
   (syncQueueStorage.dequeueNextPending as jest.Mock).mockResolvedValue(null);
   (syncQueueStorage.markInFlight as jest.Mock).mockResolvedValue(undefined);
   (syncQueueStorage.markSynced as jest.Mock).mockResolvedValue(undefined);
@@ -279,7 +274,6 @@ beforeEach(() => {
 describe('resolveConsentAnchor — exactamente un ancla', () => {
   it('cada ancla sola produce un objeto con esa única clave', () => {
     const resolve = loadExport<(i: AnchorInput) => ConsentAnchor>(MODULE, 'resolveConsentAnchor');
-    expect(resolve({ sessionId: SESSION })).toEqual({ sessionId: SESSION });
     expect(resolve({ farmerId: FARMER, sessionId: null })).toEqual({ farmerId: FARMER });
     expect(resolve({ surveyId: REAL_SREG, farmerId: '' })).toEqual({ surveyId: REAL_SREG });
   });
@@ -287,7 +281,8 @@ describe('resolveConsentAnchor — exactamente un ancla', () => {
   it('sin ancla o con varias, lanza', () => {
     const resolve = loadExport<(i: AnchorInput) => ConsentAnchor>(MODULE, 'resolveConsentAnchor');
     expect(() => resolve({})).toThrow();
-    expect(() => resolve({ sessionId: SESSION, farmerId: FARMER })).toThrow();
+    // Spec 104 (etapa C) — `sessionId` ya no es un ancla: sola, no alcanza.
+    expect(() => resolve({ sessionId: SESSION })).toThrow();
     expect(() => resolve({ farmerId: FARMER, surveyId: REAL_SREG })).toThrow();
   });
 });
@@ -310,9 +305,9 @@ describe('chooseConsentAnchor — C10: ancla por caso al capturar (DM9)', () => 
     expect(() => choose({ farmerId: LOCAL_FARMER })).toThrow();
   });
 
-  it('el flujo de campaña sigue anclando a la sesión', () => {
+  it('spec 104 (etapa C): ya no se ancla a la sesión de campaña', () => {
     const choose = loadExport<Choose>(MODULE, 'chooseConsentAnchor');
-    expect(choose({ sessionId: SESSION, farmerId: FARMER })).toEqual({ sessionId: SESSION });
+    expect(choose({ sessionId: SESSION, farmerId: FARMER })).toEqual({ farmerId: FARMER });
   });
 });
 
@@ -457,15 +452,45 @@ describe('processConsentEntry — C10: constancia sin sesión', () => {
     expect(syncQueueStorage.resetInFlightToRetryById).toHaveBeenCalledWith('entry-consent-103');
   });
 
-  it('regresión (e2e-078): la constancia de campaña sigue saliendo con sessionId', async () => {
+  // Spec 104 (etapa C) — el backend rechaza `sessionId` (400): la constancia
+  // heredada de una sesión de campaña se ancla al productor de esa sesión.
+  it('constancia heredada de campaña: sale anclada al productor de la sesión, nunca con sessionId', async () => {
     givenConsentEntry({ sessionId: SESSION }, { campaignSessionId: SESSION });
+    (findLegacySessionFarmerId as jest.Mock).mockResolvedValueOnce(FARMER);
 
     await SyncQueueService.processAll();
 
+    expect(findLegacySessionFarmerId).toHaveBeenCalledWith(SESSION);
     expect(submitConsent).toHaveBeenCalledTimes(1);
     const payload = (submitConsent as jest.Mock).mock.calls[0][0];
-    expect(payload).toMatchObject({ sessionId: SESSION, acceptedAt: ACCEPTED_AT.toISOString() });
-    expect(payload.farmerId).toBeUndefined();
+    expect(payload).toMatchObject({ farmerId: FARMER, acceptedAt: ACCEPTED_AT.toISOString() });
+    expect(payload.sessionId).toBeUndefined();
     expect(payload.surveyId).toBeUndefined();
+    expect(syncQueueStorage.markSynced).toHaveBeenCalledWith('entry-consent-103');
+  });
+
+  it('constancia heredada de campaña con productor provisional: se difiere sin contar intento', async () => {
+    givenConsentEntry({ sessionId: SESSION }, { campaignSessionId: SESSION });
+    (findLegacySessionFarmerId as jest.Mock).mockResolvedValueOnce(LOCAL_FARMER);
+
+    await SyncQueueService.processAll();
+
+    expect(submitConsent).not.toHaveBeenCalled();
+    expect(syncQueueStorage.resetInFlightToRetryById).toHaveBeenCalledWith('entry-consent-103');
+    expect(syncQueueStorage.markFailedValidation).not.toHaveBeenCalled();
+  });
+
+  it('constancia heredada de campaña sin productor conocido: queda en failed_validation con un mensaje explícito', async () => {
+    givenConsentEntry({ sessionId: SESSION }, { campaignSessionId: SESSION });
+    (findLegacySessionFarmerId as jest.Mock).mockResolvedValueOnce(null);
+
+    await SyncQueueService.processAll();
+
+    expect(submitConsent).not.toHaveBeenCalled();
+    expect(consentRecordStore.markFailed).toHaveBeenCalledWith('local_consent_103');
+    expect(syncQueueStorage.markFailedValidation).toHaveBeenCalledWith(
+      'entry-consent-103',
+      LEGACY_CONSENT_WITHOUT_FARMER,
+    );
   });
 });

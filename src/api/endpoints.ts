@@ -15,14 +15,8 @@ export const endpoints = {
   responses: "/api/responses",
   responsesBatch: "/api/responses/batch",
 
-  // Campaigns
-  campaignsActive: "/api/campaigns/active",
-  campaignRender: (id: string) => `/api/campaigns/${id}/render`,
-
-  // Campaign sessions
-  campaignSessions: "/api/campaign-sessions",
-  campaignSessionNextStep: (id: string) => `/api/campaign-sessions/${id}/next-step`,
-  campaignSessionSync: (id: string) => `/api/campaign-sessions/${id}/sync`,
+  // Spec 104 (etapa C) — las rutas de campañas, sesiones de campaña,
+  // `check-duplicate`, `overwrite`, `skip-step` y `extract-crops` se retiraron.
 
   // Farmers
   farmers: '/api/farmers',
@@ -30,15 +24,9 @@ export const endpoints = {
   // Spec 96 — resultado de la extracción que el backend hace dentro del batch (spec 95).
   surveyExtraction: (id: string) => `/api/surveys/${id}/extraction`,
   surveyExtractFarmer: (id: string) => `/api/surveys/${id}/extract-farmer`,
-  surveyExtractCrops: (id: string) => `/api/surveys/${id}/extract-crops`,
 
   // Instruments by code
   instrumentByCode: (code: string) => `/api/instruments/by-code/${code}`,
-
-  // Duplicate survey detection
-  surveyCheckDuplicate: '/api/surveys/check-duplicate',
-  surveyOverwrite: '/api/surveys/overwrite',
-  surveySkipStep: '/api/surveys/skip-step',
 
   // Media attachments
   mediaAttachmentsPresignedUrl: '/api/media-attachments/presigned-url',

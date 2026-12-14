@@ -1,10 +1,9 @@
 import { useMemo, useState } from "react";
-import { StyleSheet, Text, TouchableOpacity, View, type DimensionValue } from "react-native";
+import { StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { Check, ArrowRight, TriangleAlert } from "lucide-react-native";
+import { Check, TriangleAlert } from "lucide-react-native";
 import { useInstrumentSurveyStore } from "../../../src/store/useInstrumentSurveyStore";
-import { useCampaignSessionStore } from "../../../src/store/useCampaignSessionStore";
 import { completeRegistrationOffline, confirmLocalFarmer, type RegistrationCompletionOutcome } from "../../../src/lib/registrationCompletion";
 import { enqueueConsent } from "../../../src/lib/saveAnchoredConsent";
 import { consentRecordStore } from "../../../src/storage/consentRecordStore";
@@ -13,31 +12,22 @@ import { consentDocumentCacheStorage } from "../../../src/storage/consentDocumen
 import { surveyDraftStore } from "../../../src/storage/surveyDraftStore";
 import { DocumentCollisionModal } from "../../../src/components/farmers/DocumentCollisionModal";
 import { leaveToFarmer } from "../../../src/lib/productorNavigation";
-import { advanceWithinCampaign } from "../../../src/lib/campaignNavigation";
 import { Fonts } from "../../../src/theme/fonts";
 import { useTheme } from "../../../src/theme/ThemeProvider";
 import type { ThemeColors } from "../../../src/theme/colors";
 
 export default function InstrumentCompletedScreen() {
   const router = useRouter();
-  const { instrumentName, campaignSessionId, surveyId, farmerId: ownFarmerId, legacyReturnFarmerId, registro, reset } =
+  // Spec 104 (etapa C): un borrador de campaña heredado se reanuda con el productor
+  // de su sesión como contexto, así que también vuelve a la ficha.
+  const { instrumentName, surveyId, farmerId: productorFarmerId, registro, reset } =
     useInstrumentSurveyStore();
-  // Spec 104: un borrador de campaña heredado reanudado por productor también vuelve a la ficha.
-  const productorFarmerId = campaignSessionId ? legacyReturnFarmerId : ownFarmerId;
   // Spec 103 (DM7) — cierre del registro de un productor nuevo desde «Productores».
   const [collision, setCollision] = useState<Extract<RegistrationCompletionOutcome, { kind: 'collision' }> | null>(null);
   const [registroError, setRegistroError] = useState<string | null>(null);
   const [finishing, setFinishing] = useState(false);
-  const { campaign, currentStep, sessionId, farmerName, markStepCompleted, setLastCompletedSurveyId } =
-    useCampaignSessionStore();
   const { colors } = useTheme();
   const styles = useMemo(() => createStyles(colors), [colors]);
-
-  const isInsideCampaign = Boolean(campaignSessionId && campaign && !legacyReturnFarmerId);
-  const completedSteps = currentStep ? currentStep.completedCount + 1 : 0;
-  const progressPercent = currentStep
-    ? `${Math.round((completedSteps / currentStep.totalSteps) * 100)}%`
-    : "0%";
 
   // Encola la constancia ya guardada al aceptar (anclada al S_REG) y abre la ficha.
   const goToFarmer = async (farmerId: string) => {
@@ -105,33 +95,13 @@ export default function InstrumentCompletedScreen() {
       void finishRegistration();
       return;
     }
-    // Spec 91 — registrar el surveyId antes de reset() (que lo borra del
-    // store de la encuesta): el orquestador lo usa para esperar a que este
-    // bloque llegue al backend antes de pedir el siguiente paso, evitando la
-    // carrera que reabría el mismo bloque.
-    if (isInsideCampaign && surveyId) {
-      setLastCompletedSurveyId(surveyId);
-    }
     reset();
-    // Spec 103 (C6) — el flujo por productor vuelve a la ficha, no a Campañas.
+    // Spec 103 (C6) — el flujo por productor vuelve a la ficha.
     if (productorFarmerId) {
       leaveToFarmer(router, productorFarmerId);
       return;
     }
-    if (isInsideCampaign && sessionId) {
-      markStepCompleted();
-      // dismissTo(pre-survey) + push, not replace: question/start screens for
-      // the instrument just finished were reached via push and would
-      // otherwise remain reachable via the native back button (see
-      // src/lib/campaignNavigation.ts).
-      advanceWithinCampaign(
-        router,
-        campaign!.campaignId,
-        `/campaign/${campaign!.campaignId}/session/${sessionId}/orchestrator`,
-      );
-    } else {
-      router.replace("/");
-    }
+    router.replace("/");
   };
 
   return (
@@ -141,26 +111,7 @@ export default function InstrumentCompletedScreen() {
           <Check size={42} color={colors.successFg} strokeWidth={2.8} />
         </View>
         <Text style={styles.title}>Encuesta completada</Text>
-        <Text style={styles.subtitle}>
-          {instrumentName}
-          {farmerName ? `\n${farmerName}` : ""}
-        </Text>
-
-        {isInsideCampaign && currentStep ? (
-          <View style={styles.progressCard}>
-            <View style={styles.progressHeader}>
-              <Text style={styles.progressLabel} numberOfLines={1}>
-                {campaign?.name?.toUpperCase()}
-              </Text>
-              <Text style={styles.progressCount}>
-                {completedSteps} de {currentStep.totalSteps}
-              </Text>
-            </View>
-            <View style={styles.progressTrack}>
-              <View style={[styles.progressFill, { width: progressPercent as DimensionValue }]} />
-            </View>
-          </View>
-        ) : null}
+        <Text style={styles.subtitle}>{instrumentName}</Text>
 
         {registroError ? (
           <View style={styles.offlineBanner}>
@@ -177,25 +128,11 @@ export default function InstrumentCompletedScreen() {
         </View>
       </View>
 
-      {/* Desviación del mockup: el diseño muestra "Siguiente paso" +
-          "Volver al inicio" siempre juntos. Se conserva el único botón
-          condicional que ya existía — agregar "Volver al inicio" dentro de
-          una campaña activa introduciría una acción nueva (abandonar la
-          campaña a mitad de un paso) que este spec no pidió ni aprobó. */}
       <View style={styles.footer}>
         <TouchableOpacity style={styles.button} onPress={handleContinue} accessibilityRole="button">
           <Text style={styles.buttonText}>
-            {registro
-              ? "Ver productor"
-              : isInsideCampaign
-                ? "Siguiente paso"
-                : productorFarmerId
-                  ? "Volver al productor"
-                  : "Volver al inicio"}
+            {registro ? "Ver productor" : productorFarmerId ? "Volver al productor" : "Volver al inicio"}
           </Text>
-          {isInsideCampaign && (
-            <ArrowRight size={19} color={colors.brandForeground} strokeWidth={2.6} />
-          )}
         </TouchableOpacity>
       </View>
 
@@ -252,31 +189,6 @@ function createStyles(colors: ThemeColors) {
       lineHeight: 20,
       marginBottom: 24,
     },
-    progressCard: {
-      width: "100%",
-      borderWidth: 1,
-      borderColor: colors.border,
-      backgroundColor: colors.surface,
-      borderRadius: 12,
-      padding: 16,
-      marginBottom: 16,
-    },
-    progressHeader: {
-      flexDirection: "row",
-      justifyContent: "space-between",
-      alignItems: "baseline",
-      marginBottom: 9,
-      gap: 8,
-    },
-    progressLabel: { flex: 1, fontSize: 11.5, fontFamily: Fonts.bold, color: colors.textMuted },
-    progressCount: { fontSize: 12, fontFamily: Fonts.extraBold, color: colors.textPrimary },
-    progressTrack: {
-      height: 6,
-      backgroundColor: colors.border,
-      borderRadius: 99,
-      overflow: "hidden",
-    },
-    progressFill: { height: 6, backgroundColor: colors.brand, borderRadius: 99 },
     offlineBanner: {
       width: "100%",
       flexDirection: "row",

@@ -14,11 +14,7 @@ import { useRouter } from "expo-router";
 import { Check, ChevronLeft, ArrowRight, List, X } from "lucide-react-native";
 import { useInstrumentSurveyStore } from "../../store/useInstrumentSurveyStore";
 import { leaveToFarmer } from "../../lib/productorNavigation";
-import { useCampaignSessionStore } from "../../store/useCampaignSessionStore";
-import { surveyDraftStore } from "../../storage/surveyDraftStore";
-import { advanceWithinCampaign } from "../../lib/campaignNavigation";
 import { OfflineBanner } from "../network/OfflineBanner";
-import { ConsentModal } from "../consents/ConsentModal";
 import { QuestionContainer } from "./QuestionContainer";
 import { QuestionRenderer } from "./QuestionRenderer";
 import { SectionNavPanel } from "./SectionNavPanel";
@@ -48,9 +44,7 @@ export const QuestionScreen: React.FC<QuestionScreenProps> = ({
 }) => {
   const router = useRouter();
   // Spec 103 (C6) — en el flujo por productor, salir vuelve a su ficha.
-  const productorFarmerId = useInstrumentSurveyStore((s) =>
-    s.campaignSessionId ? s.legacyReturnFarmerId : s.farmerId,
-  );
+  const productorFarmerId = useInstrumentSurveyStore((s) => s.farmerId);
   const isRegistro = useInstrumentSurveyStore((s) => !!s.registro);
   const exitInstrument = () => {
     if (isRegistro) router.replace("/(tabs)/productores");
@@ -76,22 +70,11 @@ export const QuestionScreen: React.FC<QuestionScreenProps> = ({
   const visibleQuestions = useInstrumentSurveyStore((s) => s.visibleQuestions);
   const savedQuestionId = useInstrumentSurveyStore((s) => s.savedQuestionId);
   const surveyInstrumentName = useInstrumentSurveyStore((s) => s.instrumentName);
-  const farmerName = useCampaignSessionStore((s) => s.farmerName);
-  // Cambio de alcance (2026-08-28, spec 78, Fase 15) — aviso persistente de
-  // consentimiento pendiente, visible mientras se responde (no solo antes de
-  // empezar). Mismo store que ya alimenta el resto de la sesión de campaña.
-  const sessionId = useCampaignSessionStore((s) => s.sessionId);
-  const farmerId = useCampaignSessionStore((s) => s.farmerId);
-  const consentPending = useCampaignSessionStore((s) => s.consentPending);
-  const setConsentPending = useCampaignSessionStore((s) => s.setConsentPending);
-  const [consentModalVisible, setConsentModalVisible] = useState(false);
-  // Spec 68, Fase 8 — modo "Corregir el documento": el encuestador entró a
-  // esta pantalla desde el aviso de colisión para arreglar un único dato, no
-  // para seguir llenando S1a. Confirmar la pregunta lo devuelve al
-  // orquestador, que reintenta la extracción con el documento corregido.
-  const documentCorrection = useCampaignSessionStore((s) => s.documentCorrection);
-  const applyDocumentCorrection = useCampaignSessionStore((s) => s.applyDocumentCorrection);
-  const campaign = useCampaignSessionStore((s) => s.campaign);
+  // Spec 104 (etapa C) — el aviso de consentimiento pendiente y el modo
+  // «Corregir el documento» (spec 68) vivían en el orquestador de campañas y se
+  // retiraron con él: en el flujo por productor el consentimiento se registra
+  // desde la ficha. El nombre del encuestado del panel de contexto también salía
+  // de la sesión de campaña; sin ella el panel muestra «Sin identificar».
 
   const visible = visibleQuestions();
   const total = visible.length;
@@ -99,44 +82,6 @@ export const QuestionScreen: React.FC<QuestionScreenProps> = ({
 
   const isFirst = currentIndex === 0;
   const isLast = currentIndex === total - 1;
-
-  // Solo la pregunta del documento de S1a entra en modo corrección: cualquier
-  // otra pantalla de pregunta —de este instrumento o de otro— sigue con el
-  // flujo normal.
-  const isCorrectingDocument =
-    !!documentCorrection &&
-    documentCorrection.instrumentId === instrumentId &&
-    currentItem?.question.questionId === documentCorrection.questionId;
-
-  const confirmDocumentCorrection = async () => {
-    if (!currentItem) return;
-    const { surveyId, answers: current, reset } = useInstrumentSurveyStore.getState();
-    const answer = current[currentItem.question.questionId];
-    const corrected = answer?.textValue?.trim();
-    if (!corrected) return;
-
-    // Guardado explícito: el `setAnswer` del store persiste con 250 ms de
-    // debounce y aquí se sale de la pantalla de inmediato. Sin esto, una
-    // corrección confirmada rápido no llegaría a SQLite y el camino offline
-    // (`extractFarmerLocally`) seguiría leyendo el documento viejo.
-    if (surveyId) {
-      await surveyDraftStore.saveAnswer(surveyId, currentItem.question.questionId, answer);
-    }
-
-    applyDocumentCorrection(corrected);
-    reset();
-
-    const campaignId = campaign?.campaignId;
-    if (campaignId && sessionId) {
-      advanceWithinCampaign(
-        router,
-        campaignId,
-        `/campaign/${campaignId}/session/${sessionId}/orchestrator`,
-      );
-    } else {
-      router.replace("/(tabs)/productores");
-    }
-  };
 
   const handleChange = (answer: InstrumentDraftAnswer) => {
     if (!currentItem) return;
@@ -166,10 +111,6 @@ export const QuestionScreen: React.FC<QuestionScreenProps> = ({
   // TransactionTooLargeException (Sentry REACT-NATIVE-3, 2026-08-18).
   // Con `replace` solo vive una pantalla de pregunta a la vez.
   const handleNext = () => {
-    if (isCorrectingDocument) {
-      void confirmDocumentCorrection();
-      return;
-    }
     if (isLast) {
       onFinished();
       return;
@@ -192,7 +133,7 @@ export const QuestionScreen: React.FC<QuestionScreenProps> = ({
         <View style={styles.emptyState}>
           <Text style={styles.emptyText}>No hay preguntas disponibles.</Text>
           <SecondaryButton
-            label={productorFarmerId ? "Volver al productor" : "Volver a campañas"}
+            label={productorFarmerId ? "Volver al productor" : "Volver a Productores"}
             onPress={exitInstrument}
           />
         </View>
@@ -327,18 +268,12 @@ export const QuestionScreen: React.FC<QuestionScreenProps> = ({
             disabled={!canAdvance()}
             style={[styles.nextButton, !canAdvance() && styles.nextButtonDisabled]}
             accessibilityRole="button"
-            accessibilityLabel={
-              isCorrectingDocument
-                ? "Confirmar documento corregido"
-                : isLast
-                  ? "Finalizar encuesta"
-                  : "Siguiente pregunta"
-            }
+            accessibilityLabel={isLast ? "Finalizar encuesta" : "Siguiente pregunta"}
           >
             <Text
               style={[styles.nextButtonText, !canAdvance() && styles.nextButtonTextDisabled]}
             >
-              {isCorrectingDocument ? "Confirmar documento" : isLast ? "Finalizar" : "Siguiente"}
+              {isLast ? "Finalizar" : "Siguiente"}
             </Text>
             <ArrowRight
               size={19}
@@ -353,24 +288,6 @@ export const QuestionScreen: React.FC<QuestionScreenProps> = ({
   return (
     <SafeAreaView style={styles.root} edges={["top", "bottom"]}>
       <OfflineBanner />
-      {/* Spec 78, cambio de alcance (2026-08-28) — criterio 1-cuarter/1-sexter:
-          aviso persistente mientras el encuestado no tenga consentimiento
-          vigente, con acceso directo al formulario, funcionando offline. */}
-      {consentPending && sessionId && (
-        <View style={[styles.consentBanner, !isTablet && styles.consentBannerCompact]}>
-          <Text style={styles.consentBannerText}>
-            Este encuestado todavía no dio su consentimiento informado.
-          </Text>
-          <TouchableOpacity
-            onPress={() => setConsentModalVisible(true)}
-            style={[styles.consentBannerButton, !isTablet && styles.consentBannerButtonCompact]}
-            accessibilityRole="button"
-          >
-            <Text style={styles.consentBannerButtonText}>Registrar consentimiento</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
       <View style={[styles.body, isTablet && styles.bodyTablet]}>
         {isTablet ? (
           <SectionNavPanel
@@ -386,7 +303,7 @@ export const QuestionScreen: React.FC<QuestionScreenProps> = ({
 
         {isTablet ? (
           <RespondentContextPanel
-            farmerName={farmerName}
+            farmerName={null}
             instrumentName={surveyInstrumentName}
             conditionReason={conditionReason}
           />
@@ -419,19 +336,6 @@ export const QuestionScreen: React.FC<QuestionScreenProps> = ({
         onRequestClose={() => setShowExitConfirm(false)}
       />
 
-      {sessionId && (
-        <ConsentModal
-          visible={consentModalVisible}
-          sessionId={sessionId}
-          farmerId={farmerId ?? undefined}
-          farmerName={farmerName ?? undefined}
-          onAccepted={() => {
-            setConsentPending(false);
-            setConsentModalVisible(false);
-          }}
-          onClose={() => setConsentModalVisible(false)}
-        />
-      )}
     </SafeAreaView>
   );
 };
@@ -463,49 +367,6 @@ function createStyles(colors: ThemeColors) {
       maxWidth: 560,
       alignSelf: "center",
       width: "100%",
-    },
-    // Spec 78, cambio de alcance (2026-08-28) — aviso persistente de
-    // consentimiento pendiente. Tono `warning`, no `danger`: es una
-    // obligación pendiente, no un error bloqueante.
-    consentBanner: {
-      flexDirection: "row",
-      alignItems: "center",
-      justifyContent: "center",
-      gap: 10,
-      paddingHorizontal: 12,
-      paddingVertical: 8,
-      backgroundColor: colors.warningBg,
-      borderBottomWidth: 1,
-      borderBottomColor: colors.warningFg,
-    },
-    // Hallazgo TC-078-011 (móvil, pantallas pequeñas): texto y botón
-    // quedaban apretados en una sola fila. En teléfono (!isTablet) se apilan
-    // en columna, con el botón ocupando el ancho completo.
-    consentBannerCompact: {
-      flexDirection: "column",
-      alignItems: "stretch",
-      gap: 8,
-    },
-    consentBannerText: {
-      fontSize: 12,
-      fontFamily: Fonts.regular,
-      color: colors.warningFg,
-      flexShrink: 1,
-      textAlign: "center",
-    },
-    consentBannerButton: {
-      backgroundColor: colors.warningFg,
-      borderRadius: 6,
-      paddingHorizontal: 10,
-      paddingVertical: 5,
-    },
-    consentBannerButtonCompact: {
-      alignItems: "center",
-    },
-    consentBannerButtonText: {
-      fontSize: 11,
-      fontFamily: Fonts.bold,
-      color: "#FFFFFF",
     },
     emptyState: {
       flex: 1,

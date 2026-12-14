@@ -29,18 +29,23 @@
  * hook `useSubmitConsent` (Fase 14, nuevos) quedan pendientes de escribirse
  * cuando esos módulos existan — no se fabrican aquí contra código que aún no
  * se diseñó a nivel de implementación.
+ *
+ * **Spec 104 (etapa C):** el ancla `sessionId` (sesión de campaña) se retiró con
+ * `src/sync/consentSync.ts`, `ConsentModal` y `useSubmitConsent`. Los criterios
+ * 3 y 8 se prueban ahora sobre `buildAnchoredConsentPayload` y
+ * `resolveConsentAnchorForSync` (`src/lib/consentAnchor.ts`, spec 103), que son
+ * lo que de verdad viaja por la cola. El bloque `orderConsentBeforeSurveys`
+ * (orden constancia → encuestas dentro de una sesión) se quitó: sin sesiones ya
+ * no hay grupo que ordenar y la función no tenía llamadores.
  */
 
 import { hasValidConsent } from '../lib/hasValidConsent';
-import {
-  buildConsentSyncPayload,
-  orderConsentBeforeSurveys,
-  remapConsentSessionId,
-} from '../sync/consentSync';
+import { buildAnchoredConsentPayload, resolveConsentAnchorForSync } from '../lib/consentAnchor';
 
 const ACTIVE_VERSION = '1.1';
-const LOCAL_SESSION_ID = 'local_9f3c1a80-0000-4000-8000-000000000001';
-const REAL_SESSION_ID = '33333333-3333-4333-8333-333333333333';
+const FARMER_ID = '33333333-3333-4333-8333-333333333333';
+const LOCAL_SURVEY_ID = 'local_survey_9f3c1a80-0000-4000-8000-000000000001';
+const REAL_SURVEY_ID = '55555555-5555-4555-8555-555555555555';
 
 describe('hasValidConsent — vigencia evaluada sin red (spec 78)', () => {
   // Criterio 4, rama offline
@@ -74,116 +79,72 @@ describe('hasValidConsent — vigencia evaluada sin red (spec 78)', () => {
   });
 });
 
-describe('buildConsentSyncPayload — lo que viaja en la cola', () => {
+describe('buildAnchoredConsentPayload — lo que viaja en la cola', () => {
+  const record = (acceptedAt: Date, multimedia: { photo: boolean; audio: boolean; video: boolean }) => ({
+    consentDocumentId: '44444444-4444-4444-8444-444444444444',
+    respondentName: 'Nombre de prueba',
+    acceptedDataProcessing: true,
+    acceptedPhoto: multimedia.photo,
+    acceptedAudio: multimedia.audio,
+    acceptedVideo: multimedia.video,
+    acceptedFollowUpContact: false,
+    acceptedAt,
+  });
+
   // Criterio 3
   it('conserva las tres autorizaciones multimedia por separado', () => {
-    const payload = buildConsentSyncPayload({
-      localId: 'consent_1',
-      sessionId: LOCAL_SESSION_ID,
-      consentDocumentId: '44444444-4444-4444-8444-444444444444',
-      respondentName: 'Nombre de prueba',
-      acceptedDataProcessing: true,
-      acceptedPhoto: true,
-      acceptedAudio: false,
-      acceptedVideo: false,
-      acceptedFollowUpContact: false,
-      acceptedAt: new Date('2026-08-20T09:15:00.000Z'),
-    });
+    const payload = buildAnchoredConsentPayload(
+      record(new Date('2026-08-20T09:15:00.000Z'), { photo: true, audio: false, video: false }),
+      { farmerId: FARMER_ID },
+    );
 
     expect(payload).toMatchObject({
+      farmerId: FARMER_ID,
       acceptedPhoto: true,
       acceptedAudio: false,
       acceptedVideo: false,
     });
+    expect(payload).not.toHaveProperty('sessionId');
   });
 
   // Criterio 8 — la fecha que vale es la del momento en que se aceptó offline
   it('envía la fecha de aceptación original, no la del momento de sincronizar', () => {
     const acceptedAt = new Date('2026-08-20T09:15:00.000Z');
-    const payload = buildConsentSyncPayload({
-      localId: 'consent_1',
-      sessionId: LOCAL_SESSION_ID,
-      consentDocumentId: '44444444-4444-4444-8444-444444444444',
-      respondentName: 'Nombre de prueba',
-      acceptedDataProcessing: true,
-      acceptedPhoto: false,
-      acceptedAudio: false,
-      acceptedVideo: false,
-      acceptedFollowUpContact: false,
-      acceptedAt,
-    });
+    const payload = buildAnchoredConsentPayload(
+      record(acceptedAt, { photo: false, audio: false, video: false }),
+      { farmerId: FARMER_ID },
+    );
 
     expect(payload.acceptedAt).toBe(acceptedAt.toISOString());
   });
 });
 
-describe('remapConsentSessionId — el backend nunca ve un sessionId provisional', () => {
+describe('resolveConsentAnchorForSync — el backend nunca ve un ancla provisional', () => {
   // Criterio 8
-  it('reemplaza el sessionId local por el real antes de enviar', () => {
-    const remapped = remapConsentSessionId(
-      { localId: 'consent_1', sessionId: LOCAL_SESSION_ID },
-      { [LOCAL_SESSION_ID]: REAL_SESSION_ID },
+  it('traduce la encuesta ancla local a su id real antes de enviar', async () => {
+    const outcome = await resolveConsentAnchorForSync(
+      { surveyId: LOCAL_SURVEY_ID },
+      { backendSurveyIdOf: async () => REAL_SURVEY_ID },
     );
 
-    expect(remapped.sessionId).toBe(REAL_SESSION_ID);
-    expect(remapped.sessionId.startsWith('local_')).toBe(false);
+    expect(outcome).toEqual({ kind: 'ready', anchor: { surveyId: REAL_SURVEY_ID } });
   });
 
-  it('no envía la entrada si el sessionId provisional todavía no tiene equivalente real', () => {
-    expect(() =>
-      remapConsentSessionId({ localId: 'consent_1', sessionId: LOCAL_SESSION_ID }, {}),
-    ).toThrow();
-  });
-});
+  it('difiere la entrada si la encuesta ancla todavía no existe en el backend', async () => {
+    const outcome = await resolveConsentAnchorForSync(
+      { surveyId: LOCAL_SURVEY_ID },
+      { backendSurveyIdOf: async () => null },
+    );
 
-describe('orderConsentBeforeSurveys — orden de la cola', () => {
-  // Criterio 8: la constancia de una sesión se envía antes que sus respuestas
-  it('coloca la entrada de consentimiento antes que las encuestas de la misma sesión', () => {
-    const queue = [
-      { id: 'q2', itemType: 'survey' as const, campaignSessionId: LOCAL_SESSION_ID },
-      { id: 'q1', itemType: 'consent' as const, campaignSessionId: LOCAL_SESSION_ID },
-      { id: 'q3', itemType: 'survey' as const, campaignSessionId: LOCAL_SESSION_ID },
-    ];
-
-    expect(orderConsentBeforeSurveys(queue).map((e) => e.id)).toEqual(['q1', 'q2', 'q3']);
+    expect(outcome.kind).toBe('defer');
   });
 
-  // Criterio 9 y decisión de diseño: una constancia que falló con 4xx no debe
-  // bloquear la subida de las respuestas ya recolectadas.
-  it('no bloquea las encuestas cuando la constancia quedó en failed_validation', () => {
-    const queue = [
-      {
-        id: 'q1',
-        itemType: 'consent' as const,
-        campaignSessionId: LOCAL_SESSION_ID,
-        status: 'failed_validation' as const,
-      },
-      { id: 'q2', itemType: 'survey' as const, campaignSessionId: LOCAL_SESSION_ID },
-    ];
+  it('difiere la entrada si el productor sigue siendo provisional', async () => {
+    const outcome = await resolveConsentAnchorForSync(
+      { farmerId: 'local_farmer_1' },
+      { backendSurveyIdOf: async () => null },
+    );
 
-    const ordered = orderConsentBeforeSurveys(queue);
-
-    expect(ordered.map((e) => e.id)).toContain('q2');
-    expect(ordered.find((e) => e.id === 'q2')?.blocked).toBeFalsy();
-  });
-
-  // Hallazgo M3 (auditoría) — el comparador debe ser una relación de orden
-  // total y transitiva: con más de una sesión en la cola, no debe reordenar
-  // entre sesiones distintas (cada una conserva su orden de primera
-  // aparición), solo dentro de cada una.
-  it('con varias sesiones en la cola, no reordena entre sesiones distintas', () => {
-    const OTHER_SESSION_ID = 'local_session_other';
-    const queue = [
-      { id: 'a-survey', itemType: 'survey' as const, campaignSessionId: LOCAL_SESSION_ID },
-      { id: 'b-consent', itemType: 'consent' as const, campaignSessionId: OTHER_SESSION_ID },
-      { id: 'a-consent', itemType: 'consent' as const, campaignSessionId: LOCAL_SESSION_ID },
-      { id: 'b-survey', itemType: 'survey' as const, campaignSessionId: OTHER_SESSION_ID },
-    ];
-
-    const ordered = orderConsentBeforeSurveys(queue).map((e) => e.id);
-
-    // La sesión LOCAL_SESSION_ID apareció primero en la cola original → su
-    // grupo va primero; dentro de cada grupo, consent antes que survey.
-    expect(ordered).toEqual(['a-consent', 'a-survey', 'b-consent', 'b-survey']);
+    expect(outcome.kind).toBe('defer');
   });
 });

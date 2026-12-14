@@ -8,7 +8,6 @@ import { useSyncStatusStore } from "../../../src/store/useSyncStatusStore";
 import { runMigrations } from "../../../src/storage/db/db";
 import { coverageCacheStorage } from "../../../src/storage/coverageCache";
 import { applyProductorFilters, type CoverageListRow, type ProductorFilters } from "../../../src/lib/productorFilters";
-import { resolveDownloadPhases } from "../../../src/lib/resolveDownloadPhases";
 import { AppText } from "../../../src/components/common/AppText";
 import { EmptyState } from "../../../src/components/common/EmptyState";
 import { OfflineNotice } from "../../../src/components/common/OfflineNotice";
@@ -62,8 +61,11 @@ export default function ProductoresScreen() {
 
   const visible = useMemo(() => applyProductorFilters(rows, { ...filters, search }), [rows, filters, search]);
   const refreshDisabled = !isOnline || isLoading;
-  const phases = useMemo(() => resolveDownloadPhases(downloadProgress), [downloadProgress]);
-  const currentPhase = phases.find((p) => p.status === "current");
+  // Spec 104 (etapa C) — progreso de «Actualizar»: la fase en curso y su avance.
+  const progressPercent =
+    downloadProgress && downloadProgress.total > 0
+      ? Math.round((downloadProgress.done / downloadProgress.total) * 100)
+      : 0;
   const activeFilters = Object.entries(filters).filter(([, v]) => (Array.isArray(v) ? v.length > 0 : !!v)).length;
 
   const doRefresh = async () => {
@@ -106,10 +108,10 @@ export default function ProductoresScreen() {
 
       <SnapshotFreshnessBanner computedAt={snapshotComputedAt} />
 
-      {currentPhase ? (
+      {downloadProgress ? (
         <View style={styles.progress}>
           <AppText style={styles.progressText} numberOfLines={1}>
-            {currentPhase.currentName ?? currentPhase.label} ({currentPhase.percent}%)
+            {downloadProgress.currentName} ({progressPercent}%)
           </AppText>
         </View>
       ) : null}

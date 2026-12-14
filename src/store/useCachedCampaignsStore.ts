@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 import { captureError } from '../lib/sentry';
-import { campaignCacheStorage } from '../storage/campaignCache';
 import { instrumentCacheStorage } from '../storage/instrumentCache';
 import { farmerCacheStorage } from '../storage/farmerCache';
 import { consentDocumentCacheStorage } from '../storage/consentDocumentCache';
@@ -11,17 +10,19 @@ import { fetchCoverageSnapshot, type CoverageSnapshot } from '../api/coverage';
 import { coverageCacheStorage } from '../storage/coverageCache';
 import { surveyDraftStore } from '../storage/surveyDraftStore';
 import { useCachedInstrumentsStore } from './useCachedInstrumentsStore';
-import type { CampaignRender } from '../types';
 
+// Spec 104 (etapa C) — el nombre del store se conserva por compatibilidad, pero
+// ya no guarda campañas: «Actualizar» descarga la foto de cobertura, los
+// instrumentos (los de la foto más S_REG/S1/S2), el consentimiento vigente y los
+// productores.
 export interface DownloadProgress {
-  phase: 'campaigns' | 'coverage' | 'instruments' | 'farmers';
+  phase: 'coverage' | 'instruments' | 'farmers';
   currentName: string;
   done: number;
   total: number;
 }
 
 interface CachedCampaignsState {
-  campaigns: CampaignRender[];
   cachedInstrumentIds: Set<string>;
   isLoading: boolean;
   downloadProgress: DownloadProgress | null;
@@ -33,8 +34,6 @@ interface CachedCampaignsState {
   refresh: () => Promise<void>;
   /** Spec 103 (DM4) — solo la foto de cobertura, p. ej. tras un sync exitoso. */
   refreshCoverageSnapshot: () => Promise<void>;
-  getById: (id: string) => CampaignRender | undefined;
-  isCampaignFullyCached: (campaignId: string) => boolean;
 }
 
 /** Instrumentos de la foto: columnas y todas las versiones agrupadas (`memberIds`). */
@@ -42,14 +41,7 @@ function getSnapshotInstrumentIds(snapshot: CoverageSnapshot): string[] {
   return [...new Set(snapshot.instruments.flatMap((c) => [c.instrumentId, ...c.memberIds]))];
 }
 
-function getInstrumentIds(campaign: CampaignRender): string[] {
-  return [
-    ...new Set(campaign.steps.map((s) => s.instrument.instrumentId)),
-  ];
-}
-
-export const useCachedCampaignsStore = create<CachedCampaignsState>((set, get) => ({
-  campaigns: [],
+export const useCachedCampaignsStore = create<CachedCampaignsState>((set) => ({
   cachedInstrumentIds: new Set(),
   isLoading: false,
   downloadProgress: null,
@@ -58,13 +50,9 @@ export const useCachedCampaignsStore = create<CachedCampaignsState>((set, get) =
 
   async loadFromCache() {
     try {
-      const [campaigns, cachedIds] = await Promise.all([
-        campaignCacheStorage.list(),
-        instrumentCacheStorage.listCachedIds(),
-      ]);
+      const cachedIds = await instrumentCacheStorage.listCachedIds();
       const meta = await coverageCacheStorage.getSnapshotMeta().catch(() => null);
       set({
-        campaigns,
         cachedInstrumentIds: new Set(cachedIds),
         snapshotComputedAt: meta?.computedAt ?? null,
       });
@@ -79,12 +67,11 @@ export const useCachedCampaignsStore = create<CachedCampaignsState>((set, get) =
 
     try {
       // Todo se descarga a memoria y la caché se reemplaza solo al final: si
-      // la red o el token fallan a mitad, las campañas ya descargadas siguen
-      // disponibles para trabajar sin conexión.
+      // la red o el token fallan a mitad, lo ya descargado sigue disponible
+      // para trabajar sin conexión.
 
-      // Spec 104 (etapa A) — «Actualizar» ya no descarga campañas: los
-      // instrumentos salen de la foto de cobertura y de S_REG/S1/S2. La caché de
-      // campañas se conserva (solo lectura) para reanudar borradores heredados.
+      // Spec 104 — «Actualizar» no descarga campañas: los instrumentos salen de
+      // la foto de cobertura y de S_REG/S1/S2.
       const instruments: Awaited<ReturnType<typeof fetchInstrumentRender>>[] = [];
 
       // ── Spec 103 — foto de cobertura de todos los productores ───────────────
@@ -143,8 +130,8 @@ export const useCachedCampaignsStore = create<CachedCampaignsState>((set, get) =
 
       // ── Descarga completa: recién ahora se reemplaza la caché ──────────────
       // Spec 104: la caché de instrumentos se vacía como siempre, pero se conservan
-      // los de borradores pendientes (p. ej. de campañas heredadas), que ya no
-      // vienen en la descarga y se quedarían sin instrumento para reanudarse.
+      // los de borradores pendientes (p. ej. de campañas heredadas), que pueden no
+      // venir en la descarga y se quedarían sin instrumento para reanudarse.
       // Si no se pueden leer los borradores, NO se vacía la caché: se actualiza
       // por encima y no se pierde ningún instrumento que un borrador necesite.
       const downloadedIds = new Set(instruments.map((i) => i.instrumentId));
@@ -172,8 +159,8 @@ export const useCachedCampaignsStore = create<CachedCampaignsState>((set, get) =
         activeConsentVersion = activeDocument.version;
       } catch {
         // No hay versión publicada todavía, o la ruta falló — no bloquea la
-        // descarga; pre-survey.tsx exigirá el consentimiento igual (ver
-        // hasValidConsent, que trata versión activa desconocida como "no vigente").
+        // descarga; la ficha exigirá el consentimiento igual (ver
+        // consentNoticeOffline, que trata versión activa desconocida como «unknown»).
       }
 
       // ── Phase 4: pre-cache all farmers for offline search ────────────────
@@ -250,16 +237,5 @@ export const useCachedCampaignsStore = create<CachedCampaignsState>((set, get) =
     const finalCachedIds = await instrumentCacheStorage.listCachedIds();
     set({ snapshotComputedAt: snapshot.computedAt, cachedInstrumentIds: new Set(finalCachedIds) });
     await useCachedInstrumentsStore.getState().loadFromCache();
-  },
-
-  getById(id) {
-    return get().campaigns.find((c) => c.campaignId === id);
-  },
-
-  isCampaignFullyCached(campaignId) {
-    const campaign = get().campaigns.find((c) => c.campaignId === campaignId);
-    if (!campaign) return false;
-    const { cachedInstrumentIds } = get();
-    return getInstrumentIds(campaign).every((id) => cachedInstrumentIds.has(id));
   },
 }));

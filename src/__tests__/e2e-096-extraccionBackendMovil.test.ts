@@ -106,10 +106,6 @@ jest.mock('../api/surveys', () => ({
   getSurveyExtraction: jest.fn(),
 }));
 
-jest.mock('../api/campaignSessions', () => ({
-  markSessionAsSynced: jest.fn(),
-  createCampaignSession: jest.fn(),
-}));
 
 jest.mock('../api/farmers', () => {
   const actual = jest.requireActual('../api/farmers');
@@ -120,9 +116,6 @@ jest.mock('../api/farmers', () => {
   };
 });
 
-jest.mock('../storage/sessionCropsStorage', () => ({
-  sessionCropsStorage: { save: jest.fn(), get: jest.fn().mockResolvedValue([]) },
-}));
 
 jest.mock('../store/useSyncStatusStore', () => ({
   useSyncStatusStore: { getState: jest.fn() },
@@ -183,11 +176,6 @@ jest.mock('../store/useAuthStore', () => ({
   },
 }));
 
-jest.mock('../store/useCampaignSessionStore', () => ({
-  useCampaignSessionStore: {
-    getState: jest.fn(),
-  },
-}));
 
 jest.mock('../lib/sentry', () => ({ captureError: jest.fn() }));
 
@@ -203,13 +191,10 @@ import { surveyDraftStore } from '../storage/surveyDraftStore';
 import { instrumentCacheStorage } from '../storage/instrumentCache';
 import { submitResponsesBatch } from '../api/responses';
 import { createSurvey, getSurveyExtraction, markSurveyAsSynced } from '../api/surveys';
-import { markSessionAsSynced } from '../api/campaignSessions';
 import { extractFarmer, extractCrops, DocumentIdCollisionError } from '../api/farmers';
-import { sessionCropsStorage } from '../storage/sessionCropsStorage';
 import { farmerCacheStorage } from '../storage/farmerCache';
 import { cacheFarmerIdentity } from '../lib/cacheFarmerIdentity';
 import { useSyncStatusStore } from '../store/useSyncStatusStore';
-import { useCampaignSessionStore } from '../store/useCampaignSessionStore';
 import { flattenSections } from '../lib/flattenSections';
 import { buildResponsesPayload } from '../lib/buildResponsesPayload';
 import { httpClient, NetworkError, ServerError } from '../api/httpClient';
@@ -293,12 +278,9 @@ const mockCreateSurvey = createSurvey as jest.Mock;
 const mockGetExtraction = getSurveyExtraction as unknown as jest.Mock;
 const mockExtractFarmer = extractFarmer as jest.Mock;
 const mockExtractCrops = extractCrops as jest.Mock;
-const mockSessionCropsSave = sessionCropsStorage.save as jest.Mock;
 const mockBuildResponsesPayload = buildResponsesPayload as jest.Mock;
 const mockCacheFarmerIdentity = cacheFarmerIdentity as jest.Mock;
 const mockFarmerCacheGet = farmerCacheStorage.get as jest.Mock;
-const mockSessionGetState = useCampaignSessionStore.getState as jest.Mock;
-const mockResolveFarmer = jest.fn();
 
 function makeEntry(surveyId = 'survey-1') {
   return {
@@ -332,19 +314,6 @@ function givenQueuedDraftOf(
   mockBuildResponsesPayload.mockReturnValue([{ surveyId, questionId: 'q1', textValue: 'x' }]);
 }
 
-function givenSessionState(overrides: Record<string, unknown> = {}) {
-  mockSessionGetState.mockReturnValue({
-    localSessionId: null,
-    localFarmerId: null,
-    injectionPhase: 'none',
-    registroSurveyId: null,
-    s1SurveyId: null,
-    resolveSession: jest.fn(),
-    resolveFarmer: mockResolveFarmer,
-    ...overrides,
-  });
-}
-
 function givenNetwork(isOnline: boolean) {
   (useSyncStatusStore.getState as jest.Mock).mockReturnValue({
     isOnline,
@@ -358,7 +327,6 @@ beforeEach(() => {
   jest.clearAllMocks();
   SyncQueueService.resetNetworkFailures();
   givenNetwork(true);
-  givenSessionState();
   mockDequeueNextPending.mockResolvedValue(null);
   (syncQueueStorage.markInFlight as jest.Mock).mockResolvedValue(undefined);
   mockMarkSynced.mockResolvedValue(undefined);
@@ -366,10 +334,8 @@ beforeEach(() => {
   (surveyDraftStore.setBackendSurveyId as jest.Mock).mockResolvedValue(undefined);
   mockGetBackendSurveyId.mockResolvedValue(null);
   (markSurveyAsSynced as jest.Mock).mockResolvedValue(undefined);
-  (markSessionAsSynced as jest.Mock).mockResolvedValue(undefined);
   (submitResponsesBatch as jest.Mock).mockResolvedValue(undefined);
   (flattenSections as jest.Mock).mockReturnValue([]);
-  mockSessionCropsSave.mockResolvedValue(undefined);
   mockFarmerCacheGet.mockResolvedValue(null);
   mockCreateSurvey.mockResolvedValue({ surveyId: 'srv-reg' });
   mockGetExtraction.mockResolvedValue(extractionView({ status: 'done' }));
@@ -461,13 +427,15 @@ describe('Fase 2 — la cola ya no llama a extract-* tras el batch (C6)', () => 
     expect(mockMarkSynced).toHaveBeenCalledWith('entry-1');
   });
 
-  it('C6: guarda los cultivos de la sesión desde la vista de extracción', async () => {
+  // Spec 104 (etapa C) — `session_crops` queda sin uso: los cultivos de la vista
+  // viajan con la identidad cacheada, no con la sesión de campaña.
+  it('C6: cachea los cultivos de la vista de extracción con la identidad', async () => {
     givenQueuedDraftOf('S_REG');
 
     await SyncQueueService.processAll();
 
     expect(mockGetExtraction).toHaveBeenCalled();
-    expect(mockSessionCropsSave).toHaveBeenCalledWith('session-1', [CAFE]);
+    expect(mockCacheFarmerIdentity).toHaveBeenCalledWith(expect.objectContaining({ crops: [CAFE] }));
   });
 
   it('C6 + C13: cachea la identidad real con la finca que devolvió la extracción', async () => {
@@ -496,7 +464,7 @@ describe('Fase 2 — la cola ya no llama a extract-* tras el batch (C6)', () => 
 
     expect(mockExtractCrops).not.toHaveBeenCalled();
     expect(mockGetExtraction).toHaveBeenCalledTimes(1);
-    expect(mockSessionCropsSave).toHaveBeenCalledWith('session-1', [CAFE]);
+    expect(mockCacheFarmerIdentity).toHaveBeenCalledWith(expect.objectContaining({ crops: [CAFE] }));
   });
 
   it('C6: un instrumento que no es de registro no consulta la extracción ni llama a extract-*', async () => {
@@ -536,14 +504,16 @@ describe('Fase 2 — colisión descubierta al sincronizar (C7, D-H3-1)', () => {
 
     expect(mockGetExtraction).toHaveBeenCalled();
     expect(mockExtractCrops).not.toHaveBeenCalled();
-    expect(mockSessionCropsSave).toHaveBeenCalledWith('session-1', [CAFE]);
+    expect(mockCacheFarmerIdentity).toHaveBeenCalledWith(expect.objectContaining({ crops: [CAFE] }));
     expect(mockMarkFailedValidation).not.toHaveBeenCalled();
   });
 });
 
-describe('Fase 2 — el orquestador en línea espera la encuesta (C8)', () => {
-  it('C8: processSurveyNow sobre el Registro esperado no consulta ni resuelve nada', async () => {
-    givenSessionState({ injectionPhase: 'registro', registroSurveyId: 'survey-1' });
+// Spec 104 (etapa C) — C8 («el orquestador en línea espera la encuesta»): el
+// orquestador de campañas se retiró; `processSurveyNow` ya no deja la extracción
+// sin leer. Se prueba que la lee y la aplica como cualquier corrida.
+describe('Fase 2 — sin orquestador, processSurveyNow también lee la extracción (C8, spec 104)', () => {
+  it('C8: processSurveyNow sobre un Registro consulta la extracción y cierra la entrada', async () => {
     givenNetwork(true);
     mockLoadDraft.mockResolvedValue({
       surveyId: 'survey-1',
@@ -562,8 +532,7 @@ describe('Fase 2 — el orquestador en línea espera la encuesta (C8)', () => {
     await SyncQueueService.processSurveyNow('survey-1');
 
     expect(submitResponsesBatch).toHaveBeenCalled();
-    expect(mockGetExtraction).not.toHaveBeenCalled();
-    expect(mockExtractFarmer).not.toHaveBeenCalled();
+    expect(mockGetExtraction).toHaveBeenCalledTimes(1);
     expect(mockExtractCrops).not.toHaveBeenCalled();
     expect(mockMarkSynced).toHaveBeenCalledWith('entry-1');
   });
@@ -711,7 +680,6 @@ describe('Fase 2 — remapeo del id provisional por alias (C12)', () => {
     givenQueuedDraftOf('S_REG', { surveyId: 'local_survey_reg', farmerId: LOCAL });
     mockFarmerCacheGet.mockImplementation(async (id: string) => (id === LOCAL ? cacheEntry : null));
     mockGetExtraction.mockResolvedValue(extractionView({ status: 'done', clientFarmerId: LOCAL }));
-    givenSessionState({ localFarmerId: LOCAL });
   }
 
   it('C12: remapea las encuestas locales del provisional al productor real', async () => {
@@ -721,7 +689,6 @@ describe('Fase 2 — remapeo del id provisional por alias (C12)', () => {
 
     expect(mockGetExtraction).toHaveBeenCalled();
     expect(mockSet).toHaveBeenCalledWith(expect.objectContaining({ farmerId: REAL }));
-    expect(mockResolveFarmer).toHaveBeenCalledWith(REAL);
   });
 
   it('C12: no busca por documento en listRecent (falla con >100 agricultores en caché)', async () => {

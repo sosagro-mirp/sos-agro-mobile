@@ -1,12 +1,7 @@
 import { DocumentIdCollisionError, extractFarmer, type ExtractFarmerResolution } from '../api/farmers';
 import { getSurveyExtraction } from '../api/surveys';
 import { cacheFarmerIdentity } from './cacheFarmerIdentity';
-import { extractCropsOffline } from './extractCropsOffline';
-import {
-  extractFarmerLocally,
-  readFarmerIdentityFromDraft,
-  type LocalFarmerDraft,
-} from './extractFarmerLocally';
+import { readFarmerIdentityFromDraft } from './extractFarmerLocally';
 import {
   EXTRACTION_BLOCKED_MESSAGE,
   interpretExtraction,
@@ -128,19 +123,4 @@ export async function cacheResolvedFarmer(
     farmId: outcome.farmId,
     crops: outcome.crops,
   });
-}
-
-/**
- * Extracción del Registro sin conexión: mismo orden que la versión en
- * línea, pero contra la caché local (`farmerCache`, `instrumentCache`) en
- * vez del backend. `campaignId` lo necesita `extractCropsOffline` para
- * resolver el cultivo por nombre contra `campaign.availableCrops`.
- */
-export async function extractRegistrationOffline(
-  surveyId: string,
-  campaignId: string,
-): Promise<{ farmer: LocalFarmerDraft | null; crops: Awaited<ReturnType<typeof extractCropsOffline>> }> {
-  const farmer = await extractFarmerLocally(surveyId);
-  const crops = await extractCropsOffline(surveyId, campaignId);
-  return { farmer, crops };
 }

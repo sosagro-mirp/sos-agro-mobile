@@ -37,6 +37,9 @@ jest.mock('../storage/surveyDraftStore', () => ({
   surveyDraftStore: {
     loadDraft: jest.fn(),
     markSynced: jest.fn(),
+    // Spec 104 (etapa C) — materializar una encuesta local heredada.
+    getBackendSurveyId: jest.fn().mockResolvedValue(null),
+    setBackendSurveyId: jest.fn().mockResolvedValue(undefined),
   },
 }));
 
@@ -79,14 +82,9 @@ jest.mock('../api/responses', () => ({
 jest.mock('../api/surveys', () => ({
   markSurveyAsSynced: jest.fn(),
   createSurvey: jest.fn(),
-  skipStepApi: jest.fn(),
   getSurveyExtraction: jest.fn(),
 }));
 
-jest.mock('../api/campaignSessions', () => ({
-  markSessionAsSynced: jest.fn(),
-  createCampaignSession: jest.fn(),
-}));
 
 jest.mock('../api/farmers', () => {
   // DocumentIdCollisionError se toma de la implementación real (spec 68):
@@ -100,12 +98,6 @@ jest.mock('../api/farmers', () => {
   };
 });
 
-jest.mock('../storage/sessionCropsStorage', () => ({
-  sessionCropsStorage: {
-    save: jest.fn(),
-    get: jest.fn().mockResolvedValue([]),
-  },
-}));
 
 jest.mock('../storage/db/db', () => ({
   db: {
@@ -183,16 +175,6 @@ jest.mock('../store/useAuthStore', () => ({
   },
 }));
 
-jest.mock('../store/useCampaignSessionStore', () => ({
-  useCampaignSessionStore: {
-    getState: jest.fn().mockReturnValue({
-      localSessionId: null,
-      localFarmerId: null,
-      resolveSession: jest.fn(),
-      resolveFarmer: jest.fn(),
-    }),
-  },
-}));
 
 jest.mock('../lib/sentry', () => ({
   captureError: jest.fn(),
@@ -207,21 +189,26 @@ jest.mock('../sync/MediaUploadService', () => ({
   },
 }));
 
+// Spec 104 (etapa C) — la telemetría sale por httpClient.post: se espía para
+// verificar que ninguna llamada va a las rutas retiradas de campañas.
+jest.mock('../api/httpClient', () => {
+  const actual = jest.requireActual('../api/httpClient');
+  return { ...actual, httpClient: { post: jest.fn().mockResolvedValue(undefined) } };
+});
+
 // ─── Import SUT and mocked modules ───────────────────────────────────────────
 
-import { NetworkError, ServerError, AuthRequiredError } from '../api/httpClient';
+import { NetworkError, ServerError, AuthRequiredError, httpClient } from '../api/httpClient';
 import { SyncQueueService } from '../sync/SyncQueueService';
 import { syncQueueStorage } from '../storage/syncQueue';
 import { surveyDraftStore } from '../storage/surveyDraftStore';
 import { instrumentCacheStorage } from '../storage/instrumentCache';
 import { submitResponsesBatch } from '../api/responses';
-import { getSurveyExtraction, markSurveyAsSynced, skipStepApi } from '../api/surveys';
-import { markSessionAsSynced, createCampaignSession } from '../api/campaignSessions';
+import { createSurvey, getSurveyExtraction, markSurveyAsSynced } from '../api/surveys';
+import { LEGACY_SKIP_STEP_RETIRED } from '../sync/legacyCampaignIngest';
 import { extractFarmer, extractCrops, DocumentIdCollisionError } from '../api/farmers';
-import { sessionCropsStorage } from '../storage/sessionCropsStorage';
 import { pendingSessionStorage } from '../storage/pendingSessions';
 import { useSyncStatusStore } from '../store/useSyncStatusStore';
-import { useCampaignSessionStore } from '../store/useCampaignSessionStore';
 import { flattenSections } from '../lib/flattenSections';
 import { buildResponsesPayload } from '../lib/buildResponsesPayload';
 import { farmerCacheStorage } from '../storage/farmerCache';
@@ -250,7 +237,6 @@ const mockInstrumentCacheGet = instrumentCacheStorage.get as jest.Mock;
 
 const mockSubmitResponsesBatch = submitResponsesBatch as jest.Mock;
 const mockMarkSurveyAsSynced = markSurveyAsSynced as jest.Mock;
-const mockMarkSessionAsSynced = markSessionAsSynced as jest.Mock;
 const mockExtractFarmer = extractFarmer as jest.Mock;
 const mockExtractCrops = extractCrops as jest.Mock;
 const mockFarmerCacheListRecent = farmerCacheStorage.listRecent as jest.Mock;
@@ -258,11 +244,8 @@ const mockFarmerCacheRemove = farmerCacheStorage.remove as jest.Mock;
 const mockFarmerCacheGet = farmerCacheStorage.get as jest.Mock;
 const mockGetExtraction = getSurveyExtraction as unknown as jest.Mock;
 const mockCacheFarmerIdentity = cacheFarmerIdentity as jest.Mock;
-const mockSessionCropsSave = sessionCropsStorage.save as jest.Mock;
-const mockSessionCropsGet = sessionCropsStorage.get as jest.Mock;
-const mockCreateCampaignSession = createCampaignSession as jest.Mock;
-const mockListPendingSessions = pendingSessionStorage.listPending as jest.Mock;
-const mockResolveSession = pendingSessionStorage.resolve as jest.Mock;
+const mockHttpPost = httpClient.post as jest.Mock;
+const mockCreateSurvey = createSurvey as jest.Mock;
 
 const mockFlattenSections = flattenSections as jest.Mock;
 const mockBuildResponsesPayload = buildResponsesPayload as jest.Mock;
@@ -270,7 +253,6 @@ const mockBuildResponsesPayload = buildResponsesPayload as jest.Mock;
 const mockFarmPlotLoadDraft = farmPlotStore.loadDraft as jest.Mock;
 const mockFarmPlotMarkSynced = farmPlotStore.markSynced as jest.Mock;
 const mockCreateFarmPlot = createFarmPlot as jest.Mock;
-const mockSkipStepApi = skipStepApi as jest.Mock;
 
 let mockSetSyncingId: jest.Mock;
 let mockMarkSyncCompleted: jest.Mock;
@@ -363,7 +345,6 @@ beforeEach(() => {
   mockMarkSynced.mockResolvedValue(undefined);
   mockMarkSyncedDraft.mockResolvedValue(undefined);
   mockMarkSurveyAsSynced.mockResolvedValue(undefined);
-  mockMarkSessionAsSynced.mockResolvedValue(undefined);
   mockSubmitResponsesBatch.mockResolvedValue(undefined);
   mockIncrementAttempts.mockResolvedValue(undefined);
   mockMarkFailedValidation.mockResolvedValue(undefined);
@@ -372,11 +353,8 @@ beforeEach(() => {
   mockFlattenSections.mockReturnValue([]);
   mockBuildResponsesPayload.mockReturnValue([]);
   mockExtractCrops.mockResolvedValue({ crops: [] });
-  mockSessionCropsSave.mockResolvedValue(undefined);
-  mockSessionCropsGet.mockResolvedValue([]);
-  mockListPendingSessions.mockResolvedValue([]);
-  mockResolveSession.mockResolvedValue(undefined);
-  mockCreateCampaignSession.mockResolvedValue({ sessionId: 'real-session-1' });
+  mockHttpPost.mockResolvedValue(undefined);
+  mockCreateSurvey.mockResolvedValue({ surveyId: 'real-survey-1' });
   mockExtractFarmer.mockResolvedValue({
     farmer: { farmerId: 'real-farmer-1', name: 'Mateo Quintero', documentId: '9105558899' },
     existed: false,
@@ -390,13 +368,6 @@ beforeEach(() => {
   mockFarmPlotLoadDraft.mockResolvedValue(null);
   mockFarmPlotMarkSynced.mockResolvedValue(undefined);
   mockCreateFarmPlot.mockResolvedValue({ farmPlotId: 'backend-plot-1' });
-  mockSkipStepApi.mockResolvedValue({ surveyId: 'skip-marker-1' });
-  (useCampaignSessionStore.getState as jest.Mock).mockReturnValue({
-    localSessionId: null,
-    localFarmerId: null,
-    resolveSession: jest.fn(),
-    resolveFarmer: jest.fn(),
-  });
 });
 
 // ─── processAll: guard conditions ────────────────────────────────────────────
@@ -578,7 +549,6 @@ describe('processEntry — success', () => {
 
     expect(mockSubmitResponsesBatch).toHaveBeenCalledTimes(1);
     expect(mockMarkSurveyAsSynced).toHaveBeenCalledWith('survey-1');
-    expect(mockMarkSessionAsSynced).toHaveBeenCalledWith('session-1');
     expect(mockMarkSynced).toHaveBeenCalledWith(entry.id);
     expect(mockMarkSyncedDraft).toHaveBeenCalledWith('survey-1');
   });
@@ -595,8 +565,11 @@ describe('processEntry — success', () => {
     expect(mockMarkSynced).toHaveBeenCalledWith(entry.id);
   });
 
-  it('skips markSessionAsSynced when there is no campaignSessionId', async () => {
-    const entry = makeEntry({ campaignSessionId: undefined });
+  // Spec 104 (etapa C) — `PATCH campaign-sessions/:id/sync` se retiró: una entrada
+  // heredada con sesión ya no llama a ninguna ruta de campañas, ni la telemetría
+  // lleva `campaignSessionId`.
+  it('never calls a campaign-session route, even for a legacy entry with campaignSessionId', async () => {
+    const entry = makeEntry({ campaignSessionId: 'session-1' });
     mockDequeueNextPending.mockResolvedValueOnce(entry).mockResolvedValue(null);
     mockLoadDraft.mockResolvedValue(makeDraft());
     mockInstrumentCacheGet.mockResolvedValue(makeInstrument());
@@ -604,7 +577,29 @@ describe('processEntry — success', () => {
 
     await SyncQueueService.processAll();
 
-    expect(mockMarkSessionAsSynced).not.toHaveBeenCalled();
+    expect(mockMarkSynced).toHaveBeenCalledWith(entry.id);
+    const urls = mockHttpPost.mock.calls.map((c) => String(c[0]));
+    expect(urls.some((u) => u.includes('campaign'))).toBe(false);
+    for (const [, body] of mockHttpPost.mock.calls) {
+      expect(body ?? {}).not.toHaveProperty('campaignSessionId');
+    }
+  });
+
+  it('materializes a legacy local survey without campaignSessionId nor stepOrder', async () => {
+    const entry = makeEntry({ surveyId: 'local_survey_1', campaignSessionId: 'session-1', stepOrder: 2 });
+    mockDequeueNextPending.mockResolvedValueOnce(entry).mockResolvedValue(null);
+    mockLoadDraft.mockResolvedValue({ ...makeDraft(), surveyId: 'local_survey_1', farmerId: 'farmer-real-1', campaignSessionId: 'session-1' });
+    mockInstrumentCacheGet.mockResolvedValue(makeInstrument());
+    mockBuildResponsesPayload.mockReturnValue([{ surveyId: 'real-survey-1', questionId: 'q1' }]);
+
+    await SyncQueueService.processAll();
+
+    expect(mockCreateSurvey).toHaveBeenCalledTimes(1);
+    const payload = mockCreateSurvey.mock.calls[0][0];
+    expect(payload).toMatchObject({ farmerId: 'farmer-real-1', clientSurveyId: 'local_survey_1' });
+    expect(payload).not.toHaveProperty('campaignSessionId');
+    expect(payload).not.toHaveProperty('stepOrder');
+    expect(mockMarkSynced).toHaveBeenCalledWith(entry.id);
   });
 });
 
@@ -710,7 +705,9 @@ describe('processEntry — ServerError', () => {
 // ─── processEntry: S2 crop extraction ────────────────────────────────────────
 
 describe('processEntry — S2 crop extraction', () => {
-  it('reads the extraction view and saves crops to sessionCropsStorage after syncing an S2 survey', async () => {
+  // Spec 104 (etapa C) — `session_crops` queda sin uso: los cultivos de la vista
+  // viajan con la identidad cacheada (cacheFarmerIdentity), no con la sesión.
+  it('reads the extraction view and caches the crops with the farmer identity after syncing an S2 survey', async () => {
     const entry = makeEntry();
     const crops = [{ cropId: 'crop-1', name: 'café' }];
 
@@ -724,10 +721,10 @@ describe('processEntry — S2 crop extraction', () => {
 
     expect(mockGetExtraction).toHaveBeenCalledWith('survey-1');
     expect(mockExtractCrops).not.toHaveBeenCalled();
-    expect(mockSessionCropsSave).toHaveBeenCalledWith('session-1', crops);
+    expect(mockCacheFarmerIdentity).toHaveBeenCalledWith(expect.objectContaining({ crops }));
   });
 
-  it('does not call sessionCropsStorage.save when entry has no campaignSessionId', async () => {
+  it('caches the crops the same way when the entry has no campaignSessionId', async () => {
     const entry = makeEntry({ campaignSessionId: undefined });
     const crops = [{ cropId: 'crop-1', name: 'café' }];
 
@@ -740,7 +737,7 @@ describe('processEntry — S2 crop extraction', () => {
     await SyncQueueService.processAll();
 
     expect(mockGetExtraction).toHaveBeenCalledWith('survey-1');
-    expect(mockSessionCropsSave).not.toHaveBeenCalled();
+    expect(mockCacheFarmerIdentity).toHaveBeenCalledWith(expect.objectContaining({ crops }));
   });
 
   it('does not read the extraction for non-S2 instruments', async () => {
@@ -755,7 +752,7 @@ describe('processEntry — S2 crop extraction', () => {
 
     expect(mockGetExtraction).not.toHaveBeenCalled();
     expect(mockExtractCrops).not.toHaveBeenCalled();
-    expect(mockSessionCropsSave).not.toHaveBeenCalled();
+    expect(mockCacheFarmerIdentity).not.toHaveBeenCalled();
   });
 });
 
@@ -916,36 +913,14 @@ describe('processEntry — S1 documentId collision on sync (spec 68)', () => {
   });
 });
 
-// ─── resolveLocalSessions (spec 47) ───────────────────────────────────────────
+// ─── resolveLocalSessions (spec 47) → retirado en el spec 104 (etapa C) ────────
 
-describe('resolveLocalSessions', () => {
-  it('sends cropIds already saved locally when resolving a session', async () => {
-    mockListPendingSessions.mockResolvedValueOnce([
-      { localSessionId: 'local-session-1', campaignId: 'campaign-1', farmerId: 'farmer-1', userId: 'user-1' },
-    ]);
-    mockSessionCropsGet.mockResolvedValueOnce([{ cropId: 'crop-café', name: 'Café' }]);
-
+describe('sesiones de campaña locales (spec 104, etapa C)', () => {
+  it('ya no registra sesiones provisionales: processAll no llama a ninguna ruta de campañas', async () => {
     await SyncQueueService.processAll();
 
-    expect(mockSessionCropsGet).toHaveBeenCalledWith('local-session-1');
-    // Spec 86: la sesión provisional se crea con el token de quien la abrió.
-    expect(mockCreateCampaignSession).toHaveBeenCalledWith(
-      expect.objectContaining({ cropIds: ['crop-café'] }),
-      { authToken: 'token-1' },
-    );
-    expect(mockResolveSession).toHaveBeenCalledWith('local-session-1', 'real-session-1');
-  });
-
-  it('omits cropIds when no crops were saved locally for the session', async () => {
-    mockListPendingSessions.mockResolvedValueOnce([
-      { localSessionId: 'local-session-2', campaignId: 'campaign-1', farmerId: 'farmer-1', userId: 'user-1' },
-    ]);
-    mockSessionCropsGet.mockResolvedValueOnce([]);
-
-    await SyncQueueService.processAll();
-
-    const callArgs = mockCreateCampaignSession.mock.calls[0][0];
-    expect(callArgs.cropIds).toBeUndefined();
+    const urls = mockHttpPost.mock.calls.map((c) => String(c[0]));
+    expect(urls.some((u) => u.includes('campaign'))).toBe(false);
   });
 });
 
@@ -1058,17 +1033,16 @@ describe('processEntry — farm-plot', () => {
   });
 });
 
-// ─── processEntry — skip-step (spec 70, Fase 10) ─────────────────────────────
+// ─── processEntry — skip-step heredado (spec 70 → spec 104, etapa C) ──────────
 //
-// Antes de esta fase, un salto de paso hecho sin conexión se encolaba con
-// itemType 'survey' (el default) y caía en processSurveyEntry, que la
-// descartaba en silencio por no tener respuestas — la guarda de la Fase 3 no
-// distinguía "vacío por abandono" de "vacío a propósito". Estas pruebas
-// verifican que itemType 'skip-step' la enruta a POST /api/surveys/skip-step
-// en vez de a esa guarda.
+// El salto de paso de campaña hecho sin conexión se enviaba a
+// POST /api/surveys/skip-step. La etapa C del spec 104 retiró esa ruta: una
+// entrada 'skip-step' que quedó en la cola de una tableta no tiene a dónde ir.
+// No lleva respuestas (no se pierde nada), así que queda en failed_validation con
+// un mensaje explícito, sin red y sin reintentos.
 
-describe('processEntry — skip-step', () => {
-  it('llama a POST /api/surveys/skip-step con sessionId, instrumentId y stepOrder, y marca todo sincronizado', async () => {
+describe('processEntry — skip-step heredado (spec 104, etapa C)', () => {
+  it('queda en failed_validation con un mensaje explícito, sin llamar al backend', async () => {
     const entry = makeEntry({
       id: 'skip-entry-1',
       surveyId: 'skip-draft-1',
@@ -1081,104 +1055,35 @@ describe('processEntry — skip-step', () => {
 
     await SyncQueueService.processAll();
 
-    expect(mockSkipStepApi).toHaveBeenCalledWith({
-      sessionId: 'session-1',
-      instrumentId: 'inst-1',
-      stepOrder: 3,
-    });
-    expect(mockMarkSynced).toHaveBeenCalledWith('skip-entry-1');
-    expect(mockMarkSyncedDraft).toHaveBeenCalledWith('skip-draft-1');
-  });
-
-  it('nunca cae en la guarda de "sin respuestas": llama a skip-step aunque no exista ningún borrador local', async () => {
-    // Es exactamente el hallazgo que motivó esta fase: antes, la ausencia de
-    // borrador con respuestas hacía que la entrada se descartara sin avisar
-    // al backend. loadDraft ni siquiera se consulta en este camino.
-    const entry = makeEntry({
-      id: 'skip-entry-2',
-      surveyId: 'skip-draft-2',
-      campaignSessionId: 'session-1',
-      stepOrder: 4,
-      instrumentId: 'inst-1',
-      itemType: 'skip-step',
-    });
-    mockDequeueNextPending.mockResolvedValueOnce(entry).mockResolvedValue(null);
-    mockLoadDraft.mockResolvedValue(null);
-
-    await SyncQueueService.processAll();
-
+    expect(mockMarkFailedValidation).toHaveBeenCalledWith('skip-entry-1', LEGACY_SKIP_STEP_RETIRED);
+    expect(mockMarkSynced).not.toHaveBeenCalledWith('skip-entry-1');
     expect(mockLoadDraft).not.toHaveBeenCalled();
-    expect(mockSkipStepApi).toHaveBeenCalledTimes(1);
-    expect(mockMarkFailedValidation).not.toHaveBeenCalled();
+    expect(mockHttpPost).not.toHaveBeenCalled();
+    expect(mockIncrementAttempts).not.toHaveBeenCalled();
   });
 
-  it('marca fallo de validación si falta instrumentId o stepOrder, sin llamar al backend', async () => {
-    const entry = makeEntry({
-      id: 'skip-entry-3',
-      surveyId: 'skip-draft-3',
-      campaignSessionId: 'session-1',
-      itemType: 'skip-step',
-      // instrumentId y stepOrder ausentes a propósito
-    });
-    mockDequeueNextPending.mockResolvedValueOnce(entry).mockResolvedValue(null);
+  it('no corta la corrida: la entrada siguiente se procesa igual', async () => {
+    const skip = makeEntry({ id: 'skip-entry-2', surveyId: 'skip-draft-2', itemType: 'skip-step' });
+    const survey = makeEntry({ id: 'entry-after-skip', campaignSessionId: undefined });
+    mockDequeueNextPending
+      .mockResolvedValueOnce(skip)
+      .mockResolvedValueOnce(survey)
+      .mockResolvedValue(null);
+    mockLoadDraft.mockResolvedValue(makeDraft());
+    mockInstrumentCacheGet.mockResolvedValue(makeInstrument());
+    mockBuildResponsesPayload.mockReturnValue([{ surveyId: 'survey-1', questionId: 'q1' }]);
 
     await SyncQueueService.processAll();
 
-    expect(mockSkipStepApi).not.toHaveBeenCalled();
-    expect(mockMarkFailedValidation).toHaveBeenCalledWith(
-      'skip-entry-3',
-      expect.stringContaining('skip-step incompleta'),
-    );
-  });
-
-  it('deja la entrada para reintentar ante un error de red, sin marcar fallo de validación', async () => {
-    const entry = makeEntry({
-      id: 'skip-entry-4',
-      surveyId: 'skip-draft-4',
-      campaignSessionId: 'session-1',
-      stepOrder: 3,
-      instrumentId: 'inst-1',
-      itemType: 'skip-step',
-    });
-    mockDequeueNextPending.mockResolvedValueOnce(entry).mockResolvedValue(null);
-    mockSkipStepApi.mockRejectedValue(new NetworkError());
-
-    await SyncQueueService.processAll();
-
-    expect(mockMarkFailedValidation).not.toHaveBeenCalled();
-    expect(mockMarkSynced).not.toHaveBeenCalledWith('skip-entry-4');
-    expect(mockIncrementAttempts).toHaveBeenCalledWith('skip-entry-4');
-  });
-
-  it('marca fallo de validación ante un error del backend no relacionado con la red', async () => {
-    const entry = makeEntry({
-      id: 'skip-entry-5',
-      surveyId: 'skip-draft-5',
-      campaignSessionId: 'session-1',
-      stepOrder: 3,
-      instrumentId: 'inst-1',
-      itemType: 'skip-step',
-    });
-    mockDequeueNextPending.mockResolvedValueOnce(entry).mockResolvedValue(null);
-    mockSkipStepApi.mockRejectedValue(new Error('Instrument not found'));
-
-    await SyncQueueService.processAll();
-
-    expect(mockMarkFailedValidation).toHaveBeenCalledWith(
-      'skip-entry-5',
-      expect.stringContaining('Instrument not found'),
-    );
-    expect(mockMarkSynced).not.toHaveBeenCalledWith('skip-entry-5');
+    expect(mockMarkFailedValidation).toHaveBeenCalledWith('skip-entry-2', LEGACY_SKIP_STEP_RETIRED);
+    expect(mockMarkSynced).toHaveBeenCalledWith('entry-after-skip');
   });
 
   // Spec 88 — regresión del congelamiento encontrado en la ronda manual del
-  // test-088 (2026-09-21). `resolveCampaignSession()` devuelve a `pending` la
-  // entrada que aplaza, así que si el bucle vuelve a pedir la más antigua sin
-  // excluir las ya atendidas, recibe la misma para siempre: gira sin esperar
-  // por red y bloquea el hilo de JS. La app quedaba pintada pero muerta.
-  //
-  // Se simula la cola real: `dequeueNextPending(excluidas)` respeta la lista de
-  // exclusión. Si `processAll()` no la usara, este caso no terminaría nunca.
+  // test-088 (2026-09-21): si el bucle vuelve a pedir la más antigua sin
+  // excluir las ya atendidas, una entrada que vuelve a `pending` se recibe para
+  // siempre y bloquea el hilo de JS. Se simula la cola real:
+  // `dequeueNextPending(excluidas)` respeta la lista de exclusión.
   it('no gira indefinidamente cuando una entrada vuelve a quedar pendiente', async () => {
     const entry = makeEntry({
       id: 'entry-aplazada',
@@ -1190,15 +1095,12 @@ describe('processEntry — skip-step', () => {
     let entregas = 0;
     mockDequeueNextPending.mockImplementation(async (excluidas: string[] = []) => {
       entregas += 1;
-      // Red de seguridad: si el bucle no excluye, cortamos a mano y el
-      // `expect` de abajo delata la regresión en vez de colgar la suite.
       if (entregas > 20) return null;
       return excluidas.includes(entry.id) ? null : entry;
     });
 
     await SyncQueueService.processAll();
 
-    // Dos llamadas: la que entrega la entrada y la que ya no tiene nada que dar.
     expect(entregas).toBeLessThanOrEqual(2);
   });
 });
@@ -1276,20 +1178,8 @@ describe('processEntry — 401 y 429 no destruyen pendientes (spec 86)', () => {
     expect(mockMarkFailedValidation).toHaveBeenCalledWith(entry.id, 'Forbidden');
   });
 
-  it('una sesión provisional con 401 NO se marca fallida (no arrastra sus encuestas)', async () => {
-    const mockMarkFailedSession = pendingSessionStorage.markFailed as jest.Mock;
-    (pendingSessionStorage.listPending as jest.Mock).mockResolvedValueOnce([
-      { localSessionId: 'local_s1', campaignId: 'c1', farmerId: undefined, userId: 'user-1' },
-    ]);
-    (createCampaignSession as jest.Mock).mockRejectedValueOnce(
-      new AuthRequiredError({ kind: 'expired', token: 'token-1', serverDateMs: Date.now() }),
-    );
-    mockDequeueNextPending.mockResolvedValue(null);
-
-    await SyncQueueService.processAll();
-
-    expect(mockMarkFailedSession).not.toHaveBeenCalled();
-  });
+  // Spec 104 (etapa C) — el caso «una sesión provisional con 401 NO se marca
+  // fallida» se retiró: la sync ya no registra sesiones de campaña.
 });
 
 
@@ -1305,17 +1195,17 @@ describe('processEntry — 401/429 en los demás tipos de ítem y dueños (spec 
     mockDequeueNextPending.mockResolvedValue(null);
   });
 
-  it('skip-step: un 401 deja la entrada pendiente', async () => {
+  // Spec 104 (etapa C) — skip-step ya no sale a la red: no hay 401 posible.
+  it('skip-step heredado: no envía nada, así que tampoco puede recibir un 401', async () => {
     const entry = makeEntry({
       id: 'skip-1', surveyId: 'skip-draft', stepOrder: 2, instrumentId: 'inst-1', itemType: 'skip-step',
     });
     mockDequeueNextPending.mockResolvedValueOnce(entry).mockResolvedValue(null);
-    mockSkipStepApi.mockRejectedValueOnce(authError());
 
     await SyncQueueService.processAll();
 
-    expect(mockResetById).toHaveBeenCalledWith('skip-1');
-    expect(mockMarkFailedValidation).not.toHaveBeenCalled();
+    expect(mockResetById).not.toHaveBeenCalledWith('skip-1');
+    expect(mockMarkFailedValidation).toHaveBeenCalledWith('skip-1', LEGACY_SKIP_STEP_RETIRED);
     expect(mockIncrementAttempts).not.toHaveBeenCalled();
   });
 
@@ -1337,6 +1227,8 @@ describe('processEntry — 401/429 en los demás tipos de ítem y dueños (spec 
     (consentRecordStore.get as jest.Mock).mockResolvedValue({
       id: 'consent-local',
       status: 'pending',
+      // Spec 104 (etapa C) — sin el ancla de sesión, la constancia se ancla al productor.
+      farmerId: 'farmer-real-1',
       consentDocumentId: 'doc-1',
       respondentName: 'Ana',
       acceptedDataProcessing: true,

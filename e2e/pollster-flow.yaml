@@ -1,4 +1,9 @@
 appId: co.edu.itm.sosagro.characterization
+# ⚠ OBSOLETO desde el spec 104 (etapa C, 2026-12-14): la pestaña «Campañas», el
+# orquestador y la pre-encuesta (pasos 3 a 5) ya no existen. La captura entra por
+# «Productores» (spec 103): Productores → ficha → Aplicar → Comenzar. Este flujo
+# no corre tal cual y queda pendiente reescribirlo sobre la ficha del productor
+# (ver `spec/104_retiro_de_campanas.md`, Fase 8).
 ---
 # End-to-end flow: pollster launches app, enters a campaign, answers a survey,
 # kills the app mid-session, resumes from drafts, completes offline, then syncs.

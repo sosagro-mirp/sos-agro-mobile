@@ -20,7 +20,7 @@ import { logger } from '../lib/logger';
  *   2. Es provisional pero la caché conoce el UUID real para su documento
  *      → se envía el real, y la encuesta **conserva su vínculo**.
  *   3. No hay forma de resolverlo → se omite el campo. La encuesta entra sin
- *      `farmerId` y el vínculo se recupera por la sesión de campaña.
+ *      `farmerId` (spec 104, etapa C: ya no hay sesión de campaña que lo recupere).
  *
  * El caso 3 es el último recurso, no la solución: deja `survey.farmer = NULL`,
  * que es justo el agujero silencioso que la Fase 1 encontró en producción

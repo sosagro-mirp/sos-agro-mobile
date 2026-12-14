@@ -70,11 +70,9 @@ jest.mock('../sync/SyncQueueService', () => ({
   SyncQueueService: { processAll: (...args: unknown[]) => mockProcessAll(...args) },
 }));
 
-const mockResetSession = jest.fn();
+// Spec 104 (etapa C) — el store de sesión de campaña se retiró: al salir solo se
+// reinicia la encuesta en curso.
 const mockResetSurvey = jest.fn();
-jest.mock('../store/useCampaignSessionStore', () => ({
-  useCampaignSessionStore: { getState: () => ({ reset: mockResetSession }) },
-}));
 jest.mock('../store/useInstrumentSurveyStore', () => ({
   useInstrumentSurveyStore: { getState: () => ({ reset: mockResetSurvey }) },
 }));
@@ -392,7 +390,6 @@ describe('spec86 / CA-21 — cambiar de encuestador', () => {
     expect(ss.deleteTokenFor).not.toHaveBeenCalled();
     expect(ocs.deleteCredential).not.toHaveBeenCalled();
     expect(ocs.removeKnownUser).not.toHaveBeenCalled();
-    expect(mockResetSession).toHaveBeenCalled();
     expect(mockResetSurvey).toHaveBeenCalled();
   });
 });
@@ -409,6 +406,6 @@ describe('spec86 / CA-22 — olvidar esta tablet', () => {
     expect(ocs.deleteCredential).toHaveBeenCalledWith(USER_A.userId);
     expect(ocs.removeKnownUser).toHaveBeenCalledWith(USER_A.userId);
     expect(ss.clearActiveUserId).toHaveBeenCalled();
-    expect(mockResetSession).toHaveBeenCalled();
+    expect(mockResetSurvey).toHaveBeenCalled();
   });
 });

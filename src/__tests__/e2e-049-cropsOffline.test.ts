@@ -1,11 +1,18 @@
 /**
  * Spec 49 — Bug A: resolución de cultivos offline.
  *
- * Cubre los criterios de aceptación 1, 2 y 3 de
- * `spec/49_correccion_identidad_offline_agricultor_cultivos.md`.
+ * Cubría los criterios 1, 2 y 3 de
+ * `spec/49_correccion_identidad_offline_agricultor_cultivos.md`: los marcadores
+ * Sí/No `crop.<x>` del S2 se resolvían por nombre (normalizado) contra el
+ * catálogo `availableCrops` de la campaña en caché.
  *
- * A diferencia de `extractCropsOffline.test.ts`, estos casos usan los valores
- * REALES de producción y por eso arrancan EN ROJO:
+ * Spec 104 (etapa C) — las campañas se retiraron y con ellas ese catálogo en el
+ * dispositivo. Sin conexión el cultivo sale solo de la pregunta de opción
+ * `farm.crops` del Registro (S_REG): `metadataId` = cropId y el texto de la
+ * opción es el nombre del catálogo, con tildes y eñes tal cual. Los marcadores
+ * Sí/No del S2 heredado se omiten sin conexión (el backend los resuelve al
+ * sincronizar). Los casos se reescribieron con los mismos valores reales de
+ * producción.
  *
  *   systemField (seed del instrumento)  →  nombre en catálogo TypeOfCrop
  *   ─────────────────────────────────────────────────────────────────────
@@ -13,13 +20,6 @@
  *   crop.cafe                           →  Café
  *   crop.cannabis                       →  Cannabis
  *   crop.canamo                         →  Cáñamo
- *
- * Fuentes: backend/src/database/seeds/instrumento-s2-cultivos-identificacion-de-cadenas.seed.ts
- *          backend/src/database/seeds/types-of-crops.seed.ts
- *
- * `extractCropsOffline` compara la clave cruda del systemField contra el nombre
- * del catálogo con `===`, así que hoy los cuatro cultivos fallan (no solo los
- * acentuados: 'cacao' !== 'Cacao' por la mayúscula).
  */
 
 // ─── Mock declarations (hoisted before imports) ───────────────────────────────
@@ -61,15 +61,11 @@ jest.mock('../storage/instrumentCache', () => ({
   instrumentCacheStorage: { get: jest.fn() },
 }));
 
-jest.mock('../storage/campaignCache', () => ({
-  campaignCacheStorage: { get: jest.fn() },
-}));
 
 // ─── Import SUT and mocked modules ───────────────────────────────────────────
 
 import { extractCropsOffline } from '../lib/extractCropsOffline';
 import { instrumentCacheStorage } from '../storage/instrumentCache';
-import { campaignCacheStorage } from '../storage/campaignCache';
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const { __chain: dbChain } = require('../storage/db/db');
@@ -77,13 +73,12 @@ const mockGet = dbChain.get as jest.Mock;
 const mockAll = dbChain.all as jest.Mock;
 
 const mockInstrumentCacheGet = instrumentCacheStorage.get as jest.Mock;
-const mockCampaignCacheGet = campaignCacheStorage.get as jest.Mock;
 
 // ─── Fixtures: valores reales de producción ──────────────────────────────────
 
-const CAMPAIGN_ID = 'campaign-1';
-const SURVEY_ID = 'survey-s2-1';
-const INSTRUMENT_ID = 'inst-s2';
+const SURVEY_ID = 'survey-sreg-1';
+const INSTRUMENT_ID = 'inst-sreg';
+const CROPS_QUESTION_ID = 'q-farm-crops';
 
 /** Catálogo TypeOfCrop tal como lo seedea el backend. */
 const PRODUCTION_CATALOG = [
@@ -93,48 +88,47 @@ const PRODUCTION_CATALOG = [
   { cropId: 'crop-canamo-uuid', name: 'Cáñamo' },
 ];
 
-/** systemField tal como lo seedea el instrumento S2 en producción. */
-const PRODUCTION_CROP_QUESTIONS = {
+/** systemField de los marcadores Sí/No del S2 heredado en producción. */
+const PRODUCTION_CROP_FLAGS = {
   'q-cacao': 'crop.cacao',
   'q-cafe': 'crop.cafe',
   'q-cannabis': 'crop.cannabis',
   'q-canamo': 'crop.canamo',
 };
 
-function makeInstrument(fields: Record<string, string>) {
+/** S_REG con la pregunta `farm.crops` (una opción por cultivo del catálogo). */
+function makeRegistroInstrument(extraFields: Record<string, string> = {}) {
   return {
     instrumentId: INSTRUMENT_ID,
     sections: [
       {
         sectionId: 'sec-1',
-        questions: Object.entries(fields).map(([questionId, systemField]) => ({
-          questionId,
-          systemField,
-        })),
+        questions: [
+          {
+            questionId: CROPS_QUESTION_ID,
+            systemField: 'farm.crops',
+            options: PRODUCTION_CATALOG.map((c) => ({
+              optionId: `opt-${c.cropId}`,
+              text: c.name,
+              value: null,
+              metadataId: c.cropId,
+            })),
+          },
+          ...Object.entries(extraFields).map(([questionId, systemField]) => ({ questionId, systemField })),
+        ],
       },
     ],
   };
 }
 
-function makeCampaign(availableCrops: { cropId: string; name: string }[]) {
-  return {
-    campaignId: CAMPAIGN_ID,
-    name: 'Campaña de prueba',
-    steps: [],
-    availableCrops,
-  };
-}
-
-/**
- * Monta el escenario completo: la encuesta S2 existe, el instrumento está en
- * caché con los systemField de producción, la campaña trae el catálogo real, y
- * `affirmativeQuestionIds` son las preguntas respondidas "Sí".
- */
-function arrangeScenario(affirmativeQuestionIds: string[]) {
+/** La encuesta existe, el S_REG está en caché y `chosen` son los cultivos elegidos. */
+function arrangeScenario(chosenCropIds: string[], extraResponses: { questionId: string; optionId: string | null }[] = []) {
   mockGet.mockResolvedValue({ instrumentId: INSTRUMENT_ID });
-  mockInstrumentCacheGet.mockResolvedValue(makeInstrument(PRODUCTION_CROP_QUESTIONS));
-  mockAll.mockResolvedValue(affirmativeQuestionIds.map((questionId) => ({ questionId })));
-  mockCampaignCacheGet.mockResolvedValue(makeCampaign(PRODUCTION_CATALOG));
+  mockInstrumentCacheGet.mockResolvedValue(makeRegistroInstrument(PRODUCTION_CROP_FLAGS));
+  mockAll.mockResolvedValue([
+    ...chosenCropIds.map((cropId) => ({ questionId: CROPS_QUESTION_ID, optionId: `opt-${cropId}` })),
+    ...extraResponses,
+  ]);
 }
 
 beforeEach(() => {
@@ -145,89 +139,48 @@ beforeEach(() => {
 
 // ─── Tests ────────────────────────────────────────────────────────────────────
 
-describe('spec49 / Bug A — extractCropsOffline con valores de producción', () => {
-  // Criterio 1
-  it('resuelve crop.cafe (ASCII) al cultivo "Café" del catálogo', async () => {
-    arrangeScenario(['q-cafe']);
+describe('spec49 / Bug A (spec 104, etapa C) — extractCropsOffline con valores de producción', () => {
+  it('resuelve "Café" con su tilde desde la opción de farm.crops', async () => {
+    arrangeScenario(['crop-cafe-uuid']);
 
-    const result = await extractCropsOffline(SURVEY_ID, CAMPAIGN_ID);
+    const result = await extractCropsOffline(SURVEY_ID);
 
     expect(result).toEqual([{ cropId: 'crop-cafe-uuid', name: 'Café' }]);
   });
 
-  // Criterio 2 — el caso más sensible: tilde + ñ + mayúscula
-  it('resuelve crop.canamo (ASCII) al cultivo "Cáñamo" del catálogo', async () => {
-    arrangeScenario(['q-canamo']);
+  it('resuelve "Cáñamo" (tilde + ñ + mayúscula) desde la opción de farm.crops', async () => {
+    arrangeScenario(['crop-canamo-uuid']);
 
-    const result = await extractCropsOffline(SURVEY_ID, CAMPAIGN_ID);
+    const result = await extractCropsOffline(SURVEY_ID);
 
     expect(result).toEqual([{ cropId: 'crop-canamo-uuid', name: 'Cáñamo' }]);
   });
 
-  // Criterio 2 — los cultivos sin tilde también fallan hoy, por la mayúscula
-  it.each([
-    ['crop.cacao', 'Cacao', 'q-cacao', 'crop-cacao-uuid'],
-    ['crop.cannabis', 'Cannabis', 'q-cannabis', 'crop-cannabis-uuid'],
-  ])('resuelve %s al cultivo "%s" del catálogo', async (_sf, name, questionId, cropId) => {
-    arrangeScenario([questionId]);
+  it('resuelve los cuatro cultivos de producción cuando se eligen todos', async () => {
+    arrangeScenario(PRODUCTION_CATALOG.map((c) => c.cropId));
 
-    const result = await extractCropsOffline(SURVEY_ID, CAMPAIGN_ID);
-
-    expect(result).toEqual([{ cropId, name }]);
-  });
-
-  // Criterio 2 — los cuatro a la vez
-  it('resuelve los cuatro cultivos de producción cuando todos se responden "Sí"', async () => {
-    arrangeScenario(['q-cacao', 'q-cafe', 'q-cannabis', 'q-canamo']);
-
-    const result = await extractCropsOffline(SURVEY_ID, CAMPAIGN_ID);
+    const result = await extractCropsOffline(SURVEY_ID);
 
     expect(result).toHaveLength(4);
     expect(result).toEqual(expect.arrayContaining(PRODUCTION_CATALOG));
   });
 
-  // Criterio 3 — no se inventan cultivos que la campaña no ofrece
-  it('excluye un cultivo respondido "Sí" que no está en availableCrops de la campaña', async () => {
-    mockGet.mockResolvedValue({ instrumentId: INSTRUMENT_ID });
-    mockInstrumentCacheGet.mockResolvedValue(makeInstrument(PRODUCTION_CROP_QUESTIONS));
-    mockAll.mockResolvedValue([{ questionId: 'q-cannabis' }]);
-    // La campaña solo ofrece café y cacao.
-    mockCampaignCacheGet.mockResolvedValue(
-      makeCampaign([
-        { cropId: 'crop-cafe-uuid', name: 'Café' },
-        { cropId: 'crop-cacao-uuid', name: 'Cacao' },
-      ]),
-    );
+  it('devuelve solo los cultivos elegidos, no todos los del instrumento', async () => {
+    arrangeScenario(['crop-cafe-uuid']);
 
-    const result = await extractCropsOffline(SURVEY_ID, CAMPAIGN_ID);
-
-    expect(result).toEqual([]);
-  });
-
-  // Criterio 3 — solo los afirmativos, con fixtures de producción
-  it('devuelve solo los cultivos respondidos "Sí", no todos los del instrumento', async () => {
-    arrangeScenario(['q-cafe']);
-
-    const result = await extractCropsOffline(SURVEY_ID, CAMPAIGN_ID);
+    const result = await extractCropsOffline(SURVEY_ID);
 
     expect(result).toEqual([{ cropId: 'crop-cafe-uuid', name: 'Café' }]);
-    expect(result).not.toEqual(expect.arrayContaining([{ cropId: 'crop-cacao-uuid', name: 'Cacao' }]));
   });
 
-  // Documenta la convención de la que depende la normalización (ver
-  // "Decisión de diseño — Fase 1" del spec 49): el systemField es la forma
-  // ASCII/minúscula del nombre del catálogo. Si un cultivo nuevo rompe esa
-  // convención, este caso falla de forma explícita en vez de devolver [].
-  it('resuelve un cultivo nuevo del catálogo sin cambios en la app, si sigue la convención ASCII', async () => {
-    mockGet.mockResolvedValue({ instrumentId: INSTRUMENT_ID });
-    mockInstrumentCacheGet.mockResolvedValue(makeInstrument({ 'q-platano': 'crop.platano' }));
-    mockAll.mockResolvedValue([{ questionId: 'q-platano' }]);
-    mockCampaignCacheGet.mockResolvedValue(
-      makeCampaign([{ cropId: 'crop-platano-uuid', name: 'Plátano' }]),
-    );
+  it('omite los marcadores Sí/No crop.* sin conexión: ya no hay catálogo de campaña para resolverlos', async () => {
+    arrangeScenario([], [
+      { questionId: 'q-cafe', optionId: null },
+      { questionId: 'q-canamo', optionId: null },
+    ]);
 
-    const result = await extractCropsOffline(SURVEY_ID, CAMPAIGN_ID);
+    const result = await extractCropsOffline(SURVEY_ID);
 
-    expect(result).toEqual([{ cropId: 'crop-platano-uuid', name: 'Plátano' }]);
+    expect(result).toEqual([]);
   });
 });

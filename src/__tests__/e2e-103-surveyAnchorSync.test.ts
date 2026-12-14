@@ -110,14 +110,10 @@ jest.mock('../api/surveys', () => ({
   skipStepApi: jest.fn(),
   getSurveyExtraction: jest.fn(),
 }));
-jest.mock('../api/campaignSessions', () => ({ markSessionAsSynced: jest.fn(), createCampaignSession: jest.fn() }));
 jest.mock('../api/farmers', () => {
   const actual = jest.requireActual('../api/farmers');
   return { extractFarmer: jest.fn(), extractCrops: jest.fn(), DocumentIdCollisionError: actual.DocumentIdCollisionError };
 });
-jest.mock('../storage/sessionCropsStorage', () => ({
-  sessionCropsStorage: { save: jest.fn(), get: jest.fn().mockResolvedValue([]) },
-}));
 jest.mock('../store/useSyncStatusStore', () => ({ useSyncStatusStore: { getState: jest.fn() } }));
 jest.mock('../lib/flattenSections', () => ({ flattenSections: jest.fn() }));
 jest.mock('../lib/buildResponsesPayload', () => ({ buildResponsesPayload: jest.fn() }));
@@ -157,8 +153,12 @@ jest.mock('../store/useChangeRequestStore', () => ({
   },
 }));
 jest.mock('../store/useAuthStore', () => ({ useAuthStore: { getState: jest.fn().mockReturnValue({ token: 'test-token' }) } }));
-jest.mock('../store/useCampaignSessionStore', () => ({ useCampaignSessionStore: { getState: jest.fn() } }));
 jest.mock('../lib/sentry', () => ({ captureError: jest.fn() }));
+// Spec 104 (etapa C) — el productor de una sesión heredada se lee de SQLite.
+jest.mock('../sync/legacyCampaignIngest', () => ({
+  ...jest.requireActual('../sync/legacyCampaignIngest'),
+  findLegacySessionFarmerId: jest.fn().mockResolvedValue(null),
+}));
 jest.mock('../sync/MediaUploadService', () => ({
   MediaUploadService: { processPendingForSurvey: jest.fn().mockResolvedValue({}) },
 }));
@@ -166,15 +166,14 @@ jest.mock('../sync/MediaUploadService', () => ({
 // ─── SUT e imports ───────────────────────────────────────────────────────────
 
 import { SyncQueueService } from '../sync/SyncQueueService';
+import { findLegacySessionFarmerId } from '../sync/legacyCampaignIngest';
 import { beginSurvey } from '../lib/beginSurvey';
 import { syncQueueStorage } from '../storage/syncQueue';
 import { surveyDraftStore } from '../storage/surveyDraftStore';
 import { instrumentCacheStorage } from '../storage/instrumentCache';
 import { submitResponsesBatch } from '../api/responses';
 import { createSurvey, getSurveyExtraction, markSurveyAsSynced } from '../api/surveys';
-import { markSessionAsSynced } from '../api/campaignSessions';
 import { useSyncStatusStore } from '../store/useSyncStatusStore';
-import { useCampaignSessionStore } from '../store/useCampaignSessionStore';
 import { flattenSections } from '../lib/flattenSections';
 import { buildResponsesPayload } from '../lib/buildResponsesPayload';
 
@@ -248,15 +247,6 @@ beforeEach(() => {
     markSyncCompleted: jest.fn(),
     refreshPendingCount: jest.fn().mockResolvedValue(undefined),
   });
-  (useCampaignSessionStore.getState as jest.Mock).mockReturnValue({
-    localSessionId: null,
-    localFarmerId: null,
-    injectionPhase: 'none',
-    registroSurveyId: null,
-    s1SurveyId: null,
-    resolveSession: jest.fn(),
-    resolveFarmer: jest.fn(),
-  });
   mockDequeue.mockResolvedValue(null);
   (syncQueueStorage.markInFlight as jest.Mock).mockResolvedValue(undefined);
   (syncQueueStorage.markSynced as jest.Mock).mockResolvedValue(undefined);
@@ -270,7 +260,6 @@ beforeEach(() => {
     sections: [{ sectionId: 's1', name: 'S1', order: 1, questions: [] }],
   });
   (markSurveyAsSynced as jest.Mock).mockResolvedValue(undefined);
-  (markSessionAsSynced as jest.Mock).mockResolvedValue(undefined);
   (submitResponsesBatch as jest.Mock).mockResolvedValue(undefined);
   (getSurveyExtraction as jest.Mock).mockResolvedValue(null);
   (flattenSections as jest.Mock).mockReturnValue([]);
@@ -398,7 +387,6 @@ describe('SyncQueueService.materializeSurvey — C5: anclas sin campaignSessionI
     });
     expect(payload.campaignSessionId).toBeUndefined();
     expect(payload.stepOrder).toBeUndefined();
-    expect(markSessionAsSynced).not.toHaveBeenCalled();
     expect(syncQueueStorage.markSynced).toHaveBeenCalledWith('entry-103');
   });
 
@@ -435,23 +423,55 @@ describe('SyncQueueService.materializeSurvey — C5: anclas sin campaignSessionI
   });
 });
 
-// ═══ C14 — convivencia con las encuestas de campaña (regresión) ══════════════
+// ═══ C14 → spec 104 (etapa C): encuestas heredadas de campaña ═══════════════
+// El backend rechaza `campaignSessionId` y `stepOrder` (400) y la ruta
+// `campaign-sessions/:id/sync` ya no existe: una encuesta de campaña que quedó
+// sin sincronizar sale sin sesión ni paso, anclada a su productor.
 
-describe('C14 — las encuestas de campaña se sincronizan exactamente como antes', () => {
-  it('lleva sesión y paso, no inventa anclas de finca y marca la sesión', async () => {
+describe('Spec 104 (etapa C) — las encuestas heredadas de campaña se envían sin sesión ni paso', () => {
+  it('sin sesión ni paso, con el productor del borrador y sin inventar anclas de finca', async () => {
     givenQueued({ farmerId: FARMER, campaignSessionId: SESSION, stepOrder: 2 }, { campaignSessionId: SESSION, stepOrder: 2 });
 
     await SyncQueueService.processAll();
 
     const payload = mockCreateSurvey.mock.calls[0][0];
-    expect(payload).toMatchObject({ campaignSessionId: SESSION, stepOrder: 2, farmerId: FARMER });
+    expect(payload).toMatchObject({ farmerId: FARMER });
+    expect(payload).not.toHaveProperty('campaignSessionId');
+    expect(payload).not.toHaveProperty('stepOrder');
     expect(payload).not.toHaveProperty('farmId');
     expect(payload).not.toHaveProperty('farmCropId');
-    expect((markSessionAsSynced as jest.Mock).mock.calls[0][0]).toBe(SESSION);
+    // Con productor propio no hace falta buscar el de la sesión.
+    expect(findLegacySessionFarmerId).not.toHaveBeenCalled();
     expect(syncQueueStorage.markSynced).toHaveBeenCalledWith('entry-103');
   });
 
-  it('una cola mixta (campaña + productor) envía cada una con su propio contexto', async () => {
+  it('un borrador heredado sin productor propio se ancla al productor de su sesión', async () => {
+    givenQueued({ campaignSessionId: SESSION, stepOrder: 1 }, { campaignSessionId: SESSION, stepOrder: 1 });
+    (findLegacySessionFarmerId as jest.Mock).mockResolvedValueOnce(FARMER);
+
+    await SyncQueueService.processAll();
+
+    expect(findLegacySessionFarmerId).toHaveBeenCalledWith(SESSION);
+    const payload = mockCreateSurvey.mock.calls[0][0];
+    expect(payload).toMatchObject({ farmerId: FARMER });
+    expect(payload).not.toHaveProperty('campaignSessionId');
+    expect(syncQueueStorage.markSynced).toHaveBeenCalledWith('entry-103');
+  });
+
+  it('sin productor en el borrador ni en la sesión, se envía igual sin productor (no se pierde)', async () => {
+    givenQueued({ campaignSessionId: 'local_session_103' }, { campaignSessionId: 'local_session_103' });
+
+    await SyncQueueService.processAll();
+
+    expect(mockCreateSurvey).toHaveBeenCalledTimes(1);
+    const payload = mockCreateSurvey.mock.calls[0][0];
+    expect(payload).not.toHaveProperty('farmerId');
+    expect(payload).not.toHaveProperty('campaignSessionId');
+    expect(syncQueueStorage.markFailedValidation).not.toHaveBeenCalled();
+    expect(syncQueueStorage.markSynced).toHaveBeenCalledWith('entry-103');
+  });
+
+  it('una cola mixta (heredada + productor) envía cada una con su propio contexto', async () => {
     mockDequeue
       .mockResolvedValueOnce({ id: 'e-camp', surveyId: 'local_survey_camp', campaignSessionId: SESSION, stepOrder: 1, attempts: 0, status: 'pending', itemType: 'survey', createdAt: new Date() })
       .mockResolvedValueOnce({ id: 'e-prod', surveyId: 'local_survey_prod', attempts: 0, status: 'pending', itemType: 'survey', createdAt: new Date() })
@@ -468,10 +488,11 @@ describe('C14 — las encuestas de campaña se sincronizan exactamente como ante
     expect(mockCreateSurvey).toHaveBeenCalledTimes(2);
     const [campPayload] = mockCreateSurvey.mock.calls[0];
     const [prodPayload] = mockCreateSurvey.mock.calls[1];
-    expect(campPayload).toMatchObject({ campaignSessionId: SESSION, stepOrder: 1 });
+    expect(campPayload).toMatchObject({ farmerId: FARMER });
+    expect(campPayload).not.toHaveProperty('campaignSessionId');
+    expect(campPayload).not.toHaveProperty('stepOrder');
     expect(campPayload).not.toHaveProperty('farmId');
     expect(prodPayload).toMatchObject({ farmerId: FARMER, farmId: FARM });
     expect(prodPayload.campaignSessionId).toBeUndefined();
-    expect(markSessionAsSynced).toHaveBeenCalledTimes(1);
   });
 });

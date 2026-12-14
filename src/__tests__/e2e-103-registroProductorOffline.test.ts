@@ -37,10 +37,9 @@
  *        `surveyDraftStore.setFarmerId(registroSurveyId, farmerId)` y
  *        `coverageCacheStorage.addProvisional({ farmerId, name, documentId })`
  *        (aparece en la lista como provisional).
- *     4. `extractCropsOffline(registroSurveyId, campaignId)` — `campaignId`
- *        puede faltar.
- *     5. Con `sessionId`: `applyPendingConsentToFarmer(sessionId, farmerId)` y
- *        `sessionCropsStorage.save(sessionId, crops)` si hay cultivos.
+ *     4. `extractCropsOffline(registroSurveyId)`.
+ *     (Spec 104, etapa C: el paso 5 —consentimiento y cultivos de la sesión de
+ *     campaña con `campaignId`/`sessionId`— se retiró con el orquestador.)
  *
  * ── Cambios en módulos existentes ────────────────────────────────────────────
  *
@@ -115,15 +114,12 @@ jest.mock('../api/consents', () => ({ submitConsent: jest.fn() }));
 jest.mock('../storage/farmPlotStore', () => ({ farmPlotStore: { loadDraft: jest.fn(), markSynced: jest.fn() } }));
 jest.mock('../api/farmPlots', () => ({ createFarmPlot: jest.fn() }));
 jest.mock('../storage/instrumentCache', () => ({ instrumentCacheStorage: { get: jest.fn() } }));
-jest.mock('../storage/campaignCache', () => ({ campaignCacheStorage: { get: jest.fn(), list: jest.fn().mockResolvedValue([]) } }));
 jest.mock('../api/responses', () => ({ submitResponsesBatch: jest.fn() }));
 jest.mock('../api/surveys', () => ({ markSurveyAsSynced: jest.fn(), createSurvey: jest.fn(), skipStepApi: jest.fn(), getSurveyExtraction: jest.fn() }));
-jest.mock('../api/campaignSessions', () => ({ markSessionAsSynced: jest.fn(), createCampaignSession: jest.fn() }));
 jest.mock('../api/farmers', () => {
   const actual = jest.requireActual('../api/farmers');
   return { extractFarmer: jest.fn(), extractCrops: jest.fn(), DocumentIdCollisionError: actual.DocumentIdCollisionError };
 });
-jest.mock('../storage/sessionCropsStorage', () => ({ sessionCropsStorage: { save: jest.fn(), get: jest.fn().mockResolvedValue([]) } }));
 jest.mock('../store/useSyncStatusStore', () => ({ useSyncStatusStore: { getState: jest.fn() } }));
 jest.mock('../lib/flattenSections', () => ({ flattenSections: jest.fn() }));
 jest.mock('../lib/buildResponsesPayload', () => ({ buildResponsesPayload: jest.fn() }));
@@ -143,7 +139,6 @@ jest.mock('../storage/farmerCache', () => ({
 jest.mock('../lib/cacheFarmerIdentity', () => ({ cacheFarmerIdentity: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../lib/extractFarmerLocally', () => ({ extractFarmerLocally: jest.fn(), readFarmerIdentityFromDraft: jest.fn() }));
 jest.mock('../lib/extractCropsOffline', () => ({ extractCropsOffline: jest.fn().mockResolvedValue([]) }));
-jest.mock('../lib/applyPendingConsentToFarmer', () => ({ applyPendingConsentToFarmer: jest.fn().mockResolvedValue(undefined) }));
 jest.mock('../storage/changeRequestStorage', () => ({
   changeRequestStorage: { listPendingSync: jest.fn().mockResolvedValue([]), markSynced: jest.fn(), markResolved: jest.fn() },
 }));
@@ -152,7 +147,6 @@ jest.mock('../store/useChangeRequestStore', () => ({
   useChangeRequestStore: { getState: jest.fn().mockReturnValue({ loadAll: jest.fn().mockResolvedValue(undefined), setHasNewResolved: jest.fn() }) },
 }));
 jest.mock('../store/useAuthStore', () => ({ useAuthStore: { getState: jest.fn().mockReturnValue({ token: 'test-token' }) } }));
-jest.mock('../store/useCampaignSessionStore', () => ({ useCampaignSessionStore: { getState: jest.fn() } }));
 jest.mock('../lib/sentry', () => ({ captureError: jest.fn() }));
 jest.mock('../sync/MediaUploadService', () => ({ MediaUploadService: { processPendingForSurvey: jest.fn().mockResolvedValue({}) } }));
 
@@ -181,17 +175,13 @@ import { syncQueueStorage } from '../storage/syncQueue';
 import { surveyDraftStore } from '../storage/surveyDraftStore';
 import { consentRecordStore } from '../storage/consentRecordStore';
 import { instrumentCacheStorage } from '../storage/instrumentCache';
-import { campaignCacheStorage } from '../storage/campaignCache';
 import { submitResponsesBatch } from '../api/responses';
 import { createSurvey, getSurveyExtraction, markSurveyAsSynced } from '../api/surveys';
 import { farmerCacheStorage } from '../storage/farmerCache';
 import { cacheFarmerIdentity } from '../lib/cacheFarmerIdentity';
 import { extractFarmerLocally } from '../lib/extractFarmerLocally';
 import { extractCropsOffline } from '../lib/extractCropsOffline';
-import { applyPendingConsentToFarmer } from '../lib/applyPendingConsentToFarmer';
-import { sessionCropsStorage } from '../storage/sessionCropsStorage';
 import { useSyncStatusStore } from '../store/useSyncStatusStore';
-import { useCampaignSessionStore } from '../store/useCampaignSessionStore';
 import { flattenSections } from '../lib/flattenSections';
 import { buildResponsesPayload } from '../lib/buildResponsesPayload';
 
@@ -251,15 +241,6 @@ beforeEach(() => {
     markSyncCompleted: jest.fn(),
     refreshPendingCount: jest.fn().mockResolvedValue(undefined),
   });
-  (useCampaignSessionStore.getState as jest.Mock).mockReturnValue({
-    localSessionId: null,
-    localFarmerId: null,
-    injectionPhase: 'none',
-    registroSurveyId: null,
-    s1SurveyId: null,
-    resolveSession: jest.fn(),
-    resolveFarmer: jest.fn(),
-  });
   (syncQueueStorage.dequeueNextPending as jest.Mock).mockResolvedValue(null);
   (surveyDraftStore.getBackendSurveyId as jest.Mock).mockResolvedValue(null);
   (extractCropsOffline as jest.Mock).mockResolvedValue([]);
@@ -291,8 +272,6 @@ describe('completeRegistrationOffline — C9: productor nuevo sin conexión y si
     expect((extractCropsOffline as jest.Mock).mock.calls[0][0]).toBe(SREG);
     expect((extractCropsOffline as jest.Mock).mock.calls[0][1]).toBeUndefined();
     expect(outcome).toMatchObject({ kind: 'resolved', crops: [CAFE] });
-    expect(sessionCropsStorage.save).not.toHaveBeenCalled();
-    expect(applyPendingConsentToFarmer).not.toHaveBeenCalled();
   });
 
   it('una colisión de documento contra la caché devuelve la colisión sin efectos', async () => {
@@ -321,16 +300,8 @@ describe('completeRegistrationOffline — C9: productor nuevo sin conexión y si
     await expect(completeRegistrationOffline()({ registroSurveyId: SREG })).resolves.toEqual({ kind: 'pending' });
   });
 
-  it('en el flujo de campaña conserva lo de hoy: consentimiento de la sesión y cultivos de la sesión', async () => {
-    (extractFarmerLocally as jest.Mock).mockResolvedValue(localDraft());
-    (extractCropsOffline as jest.Mock).mockResolvedValue([CAFE]);
-
-    await completeRegistrationOffline()({ registroSurveyId: SREG, campaignId: 'c1', sessionId: 'local_session_1' });
-
-    expect(extractCropsOffline).toHaveBeenCalledWith(SREG, 'c1');
-    expect(applyPendingConsentToFarmer).toHaveBeenCalledWith('local_session_1', LOCAL);
-    expect(sessionCropsStorage.save).toHaveBeenCalledWith('local_session_1', [CAFE]);
-  });
+  // Spec 104 (etapa C) — el caso «en el flujo de campaña conserva lo de hoy»
+  // (consentimiento y cultivos de la sesión) se retiró con el orquestador.
 });
 
 // ═══ C9 — extractCropsOffline sin campaignId ═════════════════════════════════
@@ -361,13 +332,13 @@ describe('extractCropsOffline — C9: sin campaña', () => {
         },
       ],
     });
-    // 1.ª consulta: respuestas Sí/No afirmativas (ninguna); 2.ª: respuestas de opción.
-    mockChain.all.mockResolvedValueOnce([]).mockResolvedValueOnce([{ questionId: 'q-crops', optionId: 'opt-cafe' }]);
+    // Una sola consulta: las respuestas de opción (spec 104, etapa C: ya no hay
+    // consulta de respuestas Sí/No ni caché de campañas).
+    mockChain.all.mockResolvedValueOnce([{ questionId: 'q-crops', optionId: 'opt-cafe' }]);
 
     const crops = await realExtract(SREG);
 
     expect(crops).toEqual([CAFE]);
-    expect(campaignCacheStorage.get).not.toHaveBeenCalled();
   });
 });
 

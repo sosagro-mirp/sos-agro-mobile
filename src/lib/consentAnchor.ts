@@ -1,10 +1,11 @@
-// Spec 103 (DM9) — ancla del consentimiento sin sesión de campaña. Exactamente
-// una de: sessionId | farmerId | surveyId. Nunca se envía un id local.
+// Spec 103 (DM9) — ancla del consentimiento. Exactamente una de: farmerId |
+// surveyId. Nunca se envía un id local. Spec 104 (etapa C): el ancla `sessionId`
+// (sesión de campaña) se retiró; una constancia heredada de una sesión la ancla
+// `SyncQueueService` al productor de esa sesión antes de llegar aquí.
 
-export type ConsentAnchor = { sessionId: string } | { farmerId: string } | { surveyId: string };
+export type ConsentAnchor = { farmerId: string } | { surveyId: string };
 
 type AnchorInput = {
-  sessionId?: string | null;
   farmerId?: string | null;
   surveyId?: string | null;
 };
@@ -14,24 +15,21 @@ const isLocal = (id: string) => id.startsWith('local_');
 export function resolveConsentAnchor(input: AnchorInput): ConsentAnchor {
   const present = (
     [
-      ['sessionId', input.sessionId],
       ['farmerId', input.farmerId],
       ['surveyId', input.surveyId],
     ] as const
   ).filter(([, v]) => !!v);
   if (present.length !== 1) {
-    throw new Error('El consentimiento requiere exactamente un ancla: sessionId, farmerId o surveyId');
+    throw new Error('El consentimiento requiere exactamente un ancla: farmerId o surveyId');
   }
   const [key, value] = present[0];
   return { [key]: value } as ConsentAnchor;
 }
 
 export function chooseConsentAnchor(input: {
-  sessionId?: string | null;
   farmerId?: string | null;
   registrationSurveyId?: string | null;
 }): ConsentAnchor {
-  if (input.sessionId) return { sessionId: input.sessionId };
   if (!input.farmerId) throw new Error('No hay productor al que anclar el consentimiento');
   if (!isLocal(input.farmerId)) return { farmerId: input.farmerId };
   if (!input.registrationSurveyId) {

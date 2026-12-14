@@ -66,10 +66,6 @@ jest.mock('../api/surveys', () => ({
   skipStepApi: jest.fn(),
 }));
 
-jest.mock('../api/campaignSessions', () => ({
-  markSessionAsSynced: jest.fn(),
-  createCampaignSession: jest.fn(),
-}));
 
 jest.mock('../api/farmers', () => {
   const actual = jest.requireActual('../api/farmers');
@@ -81,9 +77,6 @@ jest.mock('../api/farmers', () => {
   };
 });
 
-jest.mock('../storage/sessionCropsStorage', () => ({
-  sessionCropsStorage: { save: jest.fn(), get: jest.fn().mockResolvedValue([]) },
-}));
 
 jest.mock('../storage/db/db', () => ({
   db: {
@@ -144,16 +137,6 @@ jest.mock('../store/useChangeRequestStore', () => ({
   },
 }));
 
-jest.mock('../store/useCampaignSessionStore', () => ({
-  useCampaignSessionStore: {
-    getState: jest.fn().mockReturnValue({
-      localSessionId: null,
-      localFarmerId: null,
-      resolveSession: jest.fn(),
-      resolveFarmer: jest.fn(),
-    }),
-  },
-}));
 
 jest.mock('../lib/sentry', () => ({ captureError: jest.fn() }));
 
@@ -370,9 +353,12 @@ describe('Criterio 6 — una entrada in_flight se recupera desde el camino inter
 });
 
 // ─── Criterio 7 — aplazar no deja la entrada in_flight ──────────────────────
+// Spec 104 (etapa C) — ya no hay sesiones provisionales que esperar: una
+// entrada heredada con un id de sesión local no se aplaza, se procesa (sin la
+// sesión) y no queda `in_flight`.
 
-describe('Criterio 7 — el aplazamiento por sesión provisional devuelve la entrada a pending', () => {
-  it('no deja la entrada en in_flight cuando la sesión sigue sin resolverse', async () => {
+describe('Criterio 7 — una entrada con sesión provisional heredada ya no se aplaza (spec 104, etapa C)', () => {
+  it('se procesa en el acto y no queda en in_flight', async () => {
     const entry = {
       id: 'q2',
       surveyId: 'local_survey_s1',
@@ -381,18 +367,14 @@ describe('Criterio 7 — el aplazamiento por sesión provisional devuelve la ent
       status: 'pending' as const,
     };
     mockClaimPendingBySurveyId.mockResolvedValue(entry);
-    mockGetByLocal.mockResolvedValue({ status: 'pending' });
+    mockLoadDraft.mockResolvedValue(null); // sin respuestas: se cierra sin enviar nada
 
     await SyncQueueService.processSurveyNow('local_survey_s1');
 
     expect(mockMarkInFlight).toHaveBeenCalledWith('q2');
-    // Debe volver a quedar procesable sin depender del finally de processAll().
-    // Spec 91 — corrección de auditoría (docs/reports/auditorias/45-…): la
-    // reclamación atómica (`claimPendingBySurveyId`) ya la encontró pending
-    // de entrada, así que `resetInFlightToRetryBySurveyId` no tiene por qué
-    // dispararse aquí — el que sí debe dispararse es `resetInFlightToRetryById`,
-    // el que usa `resolveCampaignSession()` al aplazar.
-    expect(mockResetById).toHaveBeenCalledWith('q2');
+    expect(mockGetByLocal).not.toHaveBeenCalled();
+    expect(mockResetById).not.toHaveBeenCalled();
+    expect(syncQueueStorage.markSynced).toHaveBeenCalledWith('q2');
   });
 });
 

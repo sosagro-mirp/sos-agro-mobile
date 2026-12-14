@@ -67,10 +67,6 @@ jest.mock('../api/surveys', () => ({
   getSurveyExtraction: jest.fn(),
 }));
 
-jest.mock('../api/campaignSessions', () => ({
-  markSessionAsSynced: jest.fn(),
-  createCampaignSession: jest.fn(),
-}));
 
 jest.mock('../api/farmers', () => {
   const actual = jest.requireActual('../api/farmers');
@@ -81,9 +77,6 @@ jest.mock('../api/farmers', () => {
   };
 });
 
-jest.mock('../storage/sessionCropsStorage', () => ({
-  sessionCropsStorage: { save: jest.fn(), get: jest.fn().mockResolvedValue([]) },
-}));
 
 jest.mock('../storage/db/db', () => ({
   db: {
@@ -114,6 +107,7 @@ jest.mock('../storage/farmerCache', () => ({
     listRecent: jest.fn().mockResolvedValue([]),
     upsert: jest.fn().mockResolvedValue(undefined),
     remove: jest.fn().mockResolvedValue(undefined),
+    get: jest.fn().mockResolvedValue(null),
   },
 }));
 
@@ -153,16 +147,6 @@ jest.mock('../store/useAuthStore', () => ({
   },
 }));
 
-jest.mock('../store/useCampaignSessionStore', () => ({
-  useCampaignSessionStore: {
-    getState: jest.fn().mockReturnValue({
-      localSessionId: null,
-      localFarmerId: null,
-      resolveSession: jest.fn(),
-      resolveFarmer: jest.fn(),
-    }),
-  },
-}));
 
 jest.mock('../lib/sentry', () => ({ captureError: jest.fn() }));
 
@@ -178,13 +162,11 @@ import { surveyDraftStore } from '../storage/surveyDraftStore';
 import { instrumentCacheStorage } from '../storage/instrumentCache';
 import { submitResponsesBatch } from '../api/responses';
 import { markSurveyAsSynced, getSurveyExtraction } from '../api/surveys';
-import { markSessionAsSynced } from '../api/campaignSessions';
 import { extractFarmer, extractCrops, DocumentIdCollisionError } from '../api/farmers';
-import { sessionCropsStorage } from '../storage/sessionCropsStorage';
 import { useSyncStatusStore } from '../store/useSyncStatusStore';
-import { useCampaignSessionStore } from '../store/useCampaignSessionStore';
 import { flattenSections } from '../lib/flattenSections';
 import { buildResponsesPayload } from '../lib/buildResponsesPayload';
+import { cacheFarmerIdentity } from '../lib/cacheFarmerIdentity';
 
 // Fase 5 — hoy no existen y el archivo no compila.
 import { resolveRegistrationFlowCode } from '../lib/instrumentCodeAliases';
@@ -198,7 +180,6 @@ const mockInstrumentCacheGet = instrumentCacheStorage.get as jest.Mock;
 const mockExtractFarmer = extractFarmer as jest.Mock;
 const mockGetExtraction = getSurveyExtraction as unknown as jest.Mock;
 const mockExtractCrops = extractCrops as jest.Mock;
-const mockSessionCropsSave = sessionCropsStorage.save as jest.Mock;
 const mockBuildResponsesPayload = buildResponsesPayload as jest.Mock;
 
 const CAFE = { cropId: '06ef9f9c-a91f-4680-af1c-ff0d4d501234', name: 'Café' };
@@ -249,10 +230,8 @@ beforeEach(() => {
   mockMarkSynced.mockResolvedValue(undefined);
   (surveyDraftStore.markSynced as jest.Mock).mockResolvedValue(undefined);
   (markSurveyAsSynced as jest.Mock).mockResolvedValue(undefined);
-  (markSessionAsSynced as jest.Mock).mockResolvedValue(undefined);
   (submitResponsesBatch as jest.Mock).mockResolvedValue(undefined);
   (flattenSections as jest.Mock).mockReturnValue([]);
-  mockSessionCropsSave.mockResolvedValue(undefined);
   mockExtractFarmer.mockResolvedValue({
     farmer: { farmerId: 'real-farmer-1', name: 'Productora Registro', documentId: '1084084084' },
     existed: false,
@@ -331,7 +310,9 @@ describe('Criterios 5 y 6 — elección entre Registro y S1/S2', () => {
 // ─── Sincronización ──────────────────────────────────────────────────────────
 
 describe('Criterio 5 — sincronizar un borrador de Registro', () => {
-  it('lee la extracción del batch, sin extract-*, y guarda los cultivos de la sesión', async () => {
+  // Spec 104 (etapa C) — los cultivos ya no se guardan en la sesión de campaña
+  // (`session_crops` queda sin uso): viajan con la identidad cacheada.
+  it('lee la extracción del batch, sin extract-*, y cachea los cultivos con la identidad', async () => {
     givenQueuedDraftOf('S_REG');
 
     await SyncQueueService.processAll();
@@ -340,7 +321,7 @@ describe('Criterio 5 — sincronizar un borrador de Registro', () => {
     expect(mockGetExtraction.mock.calls[0][0]).toBe('survey-1');
     expect(mockExtractFarmer).not.toHaveBeenCalled();
     expect(mockExtractCrops).not.toHaveBeenCalled();
-    expect(mockSessionCropsSave).toHaveBeenCalledWith('session-1', [CAFE]);
+    expect(cacheFarmerIdentity).toHaveBeenCalledWith(expect.objectContaining({ crops: [CAFE] }));
     expect(mockMarkFailedValidation).not.toHaveBeenCalled();
     expect(mockMarkSynced).toHaveBeenCalledWith('entry-1');
   });
@@ -359,7 +340,7 @@ describe('Criterio 5 — sincronizar un borrador de Registro', () => {
     expect(mockExtractFarmer).toHaveBeenCalledTimes(1);
     expect(mockExtractFarmer).toHaveBeenCalledWith('survey-1', { resolution: 'separate_person' });
     expect(mockExtractCrops).not.toHaveBeenCalled();
-    expect(mockSessionCropsSave).toHaveBeenCalledWith('session-1', [CAFE]);
+    expect(cacheFarmerIdentity).toHaveBeenCalledWith(expect.objectContaining({ crops: [CAFE] }));
     expect(mockMarkFailedValidation).not.toHaveBeenCalled();
   });
 });
@@ -386,57 +367,34 @@ describe('Criterio 6 — los borradores S1a y S1b siguen la misma lectura', () =
   });
 });
 
-// ─── Colisión con el orquestador en primer plano ─────────────────────────────
+// ─── Colisión sin orquestador (spec 104, etapa C) ────────────────────────────
 //
-// Auditoría 41 (hallazgo mayor 2), confirmado en el emulador el 2026-09-15:
-// con conexión, `enqueueSubmission()` dispara `processAll()` y el orquestador
-// llama a `processSurveyNow()` sobre la misma encuesta de Registro (o S1). Si
-// cualquiera de las dos corridas resolvía la colisión como `separate_person`,
-// el backend (extracción idempotente por encuesta, `10affd1`) ya no le
-// devolvía el 409 al orquestador y el aviso del spec 68 no aparecía nunca.
-// Cuando el orquestador en línea espera esa encuesta, la cola debe dejarle la
-// colisión sin resolver; sin nadie esperando (o sin conexión) sigue la
-// resolución diferida de siempre.
+// Auditoría 41 (hallazgo mayor 2): con el orquestador de campañas en línea
+// esperando una encuesta de Registro/S1, la cola le dejaba la colisión sin
+// resolver para que él preguntara al encuestador. El orquestador se retiró en
+// la etapa C del spec 104: la cola resuelve siempre la colisión diferida como
+// `separate_person` (la única opción reversible por un administrador), sea en
+// `processAll()` o en `processSurveyNow()`.
 
-describe('Colisión de documento con el orquestador esperando la encuesta (auditoría 41, mayor 2)', () => {
-  const sessionStoreGetState = useCampaignSessionStore.getState as jest.Mock;
-  const defaultSessionState = sessionStoreGetState();
-
-  function givenOrchestratorAwaiting(phase: 'registro' | 's1', surveyId: string, isOnline: boolean) {
-    sessionStoreGetState.mockReturnValue({
-      ...defaultSessionState,
-      injectionPhase: phase,
-      registroSurveyId: phase === 'registro' ? surveyId : null,
-      s1SurveyId: phase === 's1' ? surveyId : null,
-    });
-    (useSyncStatusStore.getState as jest.Mock).mockReturnValue({
-      isOnline,
-      setSyncingId: jest.fn(),
-      markSyncCompleted: jest.fn(),
-      refreshPendingCount: jest.fn().mockResolvedValue(undefined),
-    });
-  }
-
-  afterEach(() => {
-    sessionStoreGetState.mockReturnValue(defaultSessionState);
-  });
-
-  it('Registro en processAll(): no resuelve la colisión ni extrae cultivos, y cierra la entrada sin fallo', async () => {
+describe('Colisión de documento al sincronizar, sin orquestador (spec 104, etapa C)', () => {
+  it('Registro en processAll(): resuelve como separate_person', async () => {
     givenQueuedDraftOf('S_REG');
-    givenOrchestratorAwaiting('registro', 'survey-1', true);
     mockGetExtraction.mockResolvedValue(extractionView(COLLISION_VIEW));
+    mockExtractFarmer.mockResolvedValueOnce({
+      crops: [CAFE],
+      farmer: { farmerId: 'real-farmer-2', name: 'Productora Registro', documentId: '1084084084' },
+      existed: false,
+    });
 
     await SyncQueueService.processAll();
 
-    expect(mockGetExtraction).not.toHaveBeenCalled();
-    expect(mockExtractFarmer).not.toHaveBeenCalled();
+    expect(mockExtractFarmer).toHaveBeenCalledWith('survey-1', { resolution: 'separate_person' });
     expect(mockExtractCrops).not.toHaveBeenCalled();
     expect(mockMarkFailedValidation).not.toHaveBeenCalled();
     expect(mockMarkSynced).toHaveBeenCalledWith('entry-1');
   });
 
-  it('Registro en processSurveyNow(): tampoco la resuelve', async () => {
-    givenOrchestratorAwaiting('registro', 'survey-1', true);
+  it('Registro en processSurveyNow(): también la resuelve como separate_person', async () => {
     mockLoadDraft.mockResolvedValue(makeDraft('inst-S_REG'));
     mockInstrumentCacheGet.mockResolvedValue({
       instrumentId: 'inst-S_REG',
@@ -444,63 +402,18 @@ describe('Colisión de documento con el orquestador esperando la encuesta (audit
       sections: [{ sectionId: 's1', name: 'Section 1', order: 1, questions: [] }],
     });
     mockBuildResponsesPayload.mockReturnValue([{ surveyId: 'survey-1', questionId: 'q1', textValue: 'x' }]);
-    // Spec 91 — corrección de auditoría (docs/reports/auditorias/45-…):
-    // `processSurveyNow()` reclama con `claimPendingBySurveyId()` en vez de
-    // `getPendingBySurveyId()` + `processEntry()`.
     (syncQueueStorage.claimPendingBySurveyId as jest.Mock).mockResolvedValueOnce(makeEntry());
     mockGetExtraction.mockResolvedValue(extractionView(COLLISION_VIEW));
+    mockExtractFarmer.mockResolvedValueOnce({
+      crops: [CAFE],
+      farmer: { farmerId: 'real-farmer-2', name: 'Productora Registro', documentId: '1084084084' },
+      existed: false,
+    });
 
     await SyncQueueService.processSurveyNow('survey-1');
 
-    expect(mockGetExtraction).not.toHaveBeenCalled();
-    expect(mockExtractFarmer).not.toHaveBeenCalled();
-    expect(mockExtractCrops).not.toHaveBeenCalled();
+    expect(mockExtractFarmer).toHaveBeenCalledWith('survey-1', { resolution: 'separate_person' });
     expect(mockMarkFailedValidation).not.toHaveBeenCalled();
     expect(mockMarkSynced).toHaveBeenCalledWith('entry-1');
-  });
-
-  it('S1a heredado: tampoco la resuelve cuando el orquestador espera la fase s1', async () => {
-    givenQueuedDraftOf('S1a');
-    givenOrchestratorAwaiting('s1', 'survey-1', true);
-    mockGetExtraction.mockResolvedValue(extractionView(COLLISION_VIEW));
-
-    await SyncQueueService.processAll();
-
-    expect(mockGetExtraction).not.toHaveBeenCalled();
-    expect(mockExtractFarmer).not.toHaveBeenCalled();
-    expect(mockMarkFailedValidation).not.toHaveBeenCalled();
-    expect(mockMarkSynced).toHaveBeenCalledWith('entry-1');
-  });
-
-  it('sin conexión según el estado de red, mantiene la resolución diferida como separate_person', async () => {
-    givenQueuedDraftOf('S_REG');
-    givenOrchestratorAwaiting('registro', 'survey-1', false);
-    mockGetExtraction.mockResolvedValue(extractionView(COLLISION_VIEW));
-    mockExtractFarmer.mockResolvedValueOnce({
-      crops: [CAFE],
-      farmer: { farmerId: 'real-farmer-2', name: 'Productora Registro', documentId: '1084084084' },
-      existed: false,
-    });
-
-    await SyncQueueService.processAll();
-
-    expect(mockExtractFarmer).toHaveBeenCalledWith('survey-1', { resolution: 'separate_person' });
-    expect(mockExtractCrops).not.toHaveBeenCalled();
-  });
-
-  it('si el orquestador espera otra encuesta, mantiene la resolución diferida como separate_person', async () => {
-    givenQueuedDraftOf('S_REG');
-    givenOrchestratorAwaiting('registro', 'local_survey_otra', true);
-    mockGetExtraction.mockResolvedValue(extractionView(COLLISION_VIEW));
-    mockExtractFarmer.mockResolvedValueOnce({
-      crops: [CAFE],
-      farmer: { farmerId: 'real-farmer-2', name: 'Productora Registro', documentId: '1084084084' },
-      existed: false,
-    });
-
-    await SyncQueueService.processAll();
-
-    expect(mockExtractFarmer).toHaveBeenCalledWith('survey-1', { resolution: 'separate_person' });
-    expect(mockExtractCrops).not.toHaveBeenCalled();
   });
 });

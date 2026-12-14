@@ -194,14 +194,16 @@ describe('createDraft', () => {
     });
   });
 
-  it('stores campaignSessionId when provided', async () => {
+  // Spec 104 (etapa C) — ya no hay sesiones de campaña: createDraft nunca escribe
+  // `campaignSessionId`, aunque un llamador viejo lo pase.
+  it('never writes campaignSessionId (spec 104, stage C)', async () => {
     await surveyDraftStore.createDraft({
       surveyId: 'sv-2',
       instrumentId: 'inst-2',
       campaignSessionId: 'sess-42',
-    });
+    } as Parameters<typeof surveyDraftStore.createDraft>[0]);
 
-    expect(surveyStore[0].campaignSessionId).toBe('sess-42');
+    expect(surveyStore[0].campaignSessionId).toBeNull();
   });
 
   it('stores null for campaignSessionId when not provided', async () => {

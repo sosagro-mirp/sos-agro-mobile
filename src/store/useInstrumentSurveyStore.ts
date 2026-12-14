@@ -20,18 +20,14 @@ interface InstrumentSurveyState {
   surveyId: string | null;
   instrumentId: string | null;
   instrumentName: string;
-  campaignSessionId: string | null;
-  // Spec 103 — contexto del flujo por productor (null en campañas).
+  // Spec 103 — contexto del flujo por productor. Spec 104 (etapa C): un borrador
+  // de campaña heredado se reanuda con el productor de su sesión aquí mismo.
   farmerId: string | null;
   farmId: string | null;
   farmCropId: string | null;
-  // Spec 104 — borrador de campaña heredado reanudado por el flujo anclado: la
-  // sesión se conserva para la ingesta, pero al salir se vuelve a la ficha.
-  legacyReturnFarmerId: string | null;
   // Spec 103 (DM7) — registro de productor nuevo desde «Productores»: guarda el
   // consentimiento digitado antes del S_REG hasta poder anclarlo.
   registro: { consent: import('../components/consents/ConsentForm').ConsentFormValues | null } | null;
-  stepOrder: number | null;
   flattenedQuestions: FlattenedQuestionItem[];
   answers: Record<string, InstrumentDraftAnswer>;
   currentIndex: number;
@@ -49,11 +45,9 @@ interface InstrumentSurveyState {
     instrumentId: string;
     instrumentName: string;
     sections: InstrumentSection[];
-    campaignSessionId?: string;
     farmerId?: string;
     farmId?: string;
     farmCropId?: string;
-    stepOrder?: number;
     restoredAnswers?: Record<string, InstrumentDraftAnswer>;
   }) => void;
   setAnswer: (questionId: string, answer: InstrumentDraftAnswer) => void;
@@ -85,35 +79,28 @@ export const useInstrumentSurveyStore = create<InstrumentSurveyState>((set, get)
   surveyId: null,
   instrumentId: null,
   instrumentName: '',
-  campaignSessionId: null,
   farmerId: null,
   farmId: null,
   farmCropId: null,
-  legacyReturnFarmerId: null,
   registro: null,
-  stepOrder: null,
   flattenedQuestions: [],
   answers: {},
   currentIndex: 0,
   isSubmitting: false,
   savedQuestionId: null,
 
-  initializeSurvey({ surveyId, instrumentId, instrumentName, sections, campaignSessionId, farmerId, farmId, farmCropId, stepOrder, restoredAnswers }) {
+  initializeSurvey({ surveyId, instrumentId, instrumentName, sections, farmerId, farmId, farmCropId, restoredAnswers }) {
     const flattenedQuestions = flattenSections(sections);
     set({
       surveyId,
       instrumentId,
       instrumentName,
-      campaignSessionId: campaignSessionId ?? null,
-      // Spec 103 — solo el flujo por productor (sin sesión) guarda su contexto.
-      farmerId: campaignSessionId ? null : (farmerId ?? null),
-      farmId: campaignSessionId ? null : (farmId ?? null),
-      farmCropId: campaignSessionId ? null : (farmCropId ?? null),
-      legacyReturnFarmerId: null,
+      farmerId: farmerId ?? null,
+      farmId: farmId ?? null,
+      farmCropId: farmCropId ?? null,
       // Spec 103 — el modo registro lo fija nuevo.tsx DESPUÉS de inicializar; una
       // encuesta nueva nunca hereda el de un registro abandonado.
       registro: null,
-      stepOrder: stepOrder ?? null,
       flattenedQuestions,
       answers: restoredAnswers ?? {},
       currentIndex: 0,
@@ -203,21 +190,9 @@ export const useInstrumentSurveyStore = create<InstrumentSurveyState>((set, get)
       await surveyDraftStore.saveMultipleAnswers(surveyId, answers);
       await surveyDraftStore.markCompleted(surveyId);
 
-      // Spec 71 — leer campaignSessionId/stepOrder del borrador persistido,
-      // no del estado en memoria de este store. Si la sesión de campaña se
-      // resolvió (offline → online) mientras el usuario llenaba la encuesta,
-      // el remapeo de SyncQueueService.resolveLocalSessions() actualiza la
-      // fila de `surveys` pero no esta copia en memoria — encolar con el id
-      // en memoria produce una entrada con un `campaignSessionId` local que
-      // ya no tiene resolución posible y queda congelada para siempre.
-      const draft = await surveyDraftStore.loadDraft(surveyId);
-
-      await syncQueueStorage.enqueue({
-        id: generateId(),
-        surveyId,
-        campaignSessionId: draft?.campaignSessionId,
-        stepOrder: draft?.stepOrder,
-      });
+      // Spec 104 (etapa C) — la entrada ya no lleva sesión de campaña ni paso:
+      // un borrador heredado se envía anclado a su productor (SyncQueueService).
+      await syncQueueStorage.enqueue({ id: generateId(), surveyId });
 
       const { isOnline } = useSyncStatusStore.getState();
       if (isOnline) {
@@ -244,13 +219,10 @@ export const useInstrumentSurveyStore = create<InstrumentSurveyState>((set, get)
       surveyId: null,
       instrumentId: null,
       instrumentName: '',
-      campaignSessionId: null,
       farmerId: null,
       farmId: null,
       farmCropId: null,
-      legacyReturnFarmerId: null,
       registro: null,
-      stepOrder: null,
       flattenedQuestions: [],
       answers: {},
       currentIndex: 0,

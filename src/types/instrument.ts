@@ -176,12 +176,3 @@ export interface SurveyExtractionView {
   openDiscrepancies: number;
   extractedAt: string | null;
 }
-
-export interface ExtractCropsResult {
-  crops: CropSummary[];
-}
-
-export interface DuplicateCheckResult {
-  hasDuplicate: boolean;
-  surveyId?: string;
-}

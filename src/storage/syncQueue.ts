@@ -5,17 +5,18 @@ import { secureStorage } from './secureStorage';
 
 export type SyncStatus = 'pending' | 'in_flight' | 'failed_validation';
 
-// Spec 70, Fase 10 — 'skip-step' reutiliza esta cola (reintentos, backoff,
-// estado en vuelo) para el salto de paso hecho sin conexión, en vez de una
-// cola paralela. Spec 78 — 'consent' hace lo mismo con la constancia de
-// consentimiento capturada offline: `surveyId` guarda el id local de
-// `consent_records`, `campaignSessionId` es el mismo id (local o real) que
-// se remapea en `resolveLocalSessions()`.
+// Spec 78 — 'consent' reutiliza esta cola para la constancia de consentimiento
+// capturada offline: `surveyId` guarda el id local de `consent_records`.
+// Spec 104 (etapa C) — 'skip-step' (salto de paso de campaña, spec 70) ya no se
+// encola; solo puede quedar en tabletas con datos heredados, y la sync lo marca
+// `failed_validation` con un mensaje explícito.
 export type ItemType = 'survey' | 'farm-plot' | 'skip-step' | 'consent';
 
 export interface SyncQueueEntry {
   id: string;
   surveyId: string;
+  // Spec 104 (etapa C) — solo en entradas heredadas de campañas: se leen pero ya
+  // no se escriben ni se envían al backend.
   campaignSessionId?: string;
   stepOrder?: number;
   attempts: number;
@@ -25,8 +26,7 @@ export interface SyncQueueEntry {
   errorDetail?: string;
   createdAt: Date;
   itemType: ItemType;
-  // Solo lo usan las entradas 'skip-step' (spec 70, Fase 10): el instrumento
-  // del paso que se saltó, que POST /api/surveys/skip-step exige.
+  // Solo lo usaban las entradas 'skip-step' (spec 70, Fase 10), ya heredadas.
   instrumentId?: string;
   // Spec 86 — dueño del ítem; `undefined` = sin dueño (anterior a m0013).
   ownerUserId?: string;
@@ -38,11 +38,8 @@ export interface SyncQueueEntry {
 export interface EnqueueParams {
   id: string;
   surveyId: string;
-  campaignSessionId?: string;
-  stepOrder?: number;
   payloadPath?: string;
   itemType?: ItemType;
-  instrumentId?: string;
   // Spec 86 — por defecto el usuario activo al momento de encolar.
   ownerUserId?: string;
 }
@@ -53,8 +50,8 @@ export const syncQueueStorage = {
     await db.insert(syncQueue).values({
       id: params.id,
       surveyId: params.surveyId,
-      campaignSessionId: params.campaignSessionId ?? null,
-      stepOrder: params.stepOrder ?? null,
+      campaignSessionId: null,
+      stepOrder: null,
       attempts: 0,
       status: 'pending',
       lastAttemptAt: null,
@@ -62,7 +59,7 @@ export const syncQueueStorage = {
       errorDetail: null,
       createdAt: new Date(),
       itemType: params.itemType ?? 'survey',
-      instrumentId: params.instrumentId ?? null,
+      instrumentId: null,
       ownerUserId,
     });
   },
@@ -278,18 +275,6 @@ export const syncQueueStorage = {
     if ((result.changes ?? 0) === 0) return null; // alguien más la reclamó primero
 
     return mapRow({ ...row, status: 'in_flight' });
-  },
-
-  // Spec 71 — repara una entrada cuyo `campaignSessionId` quedó apuntando a
-  // un id local (`local_*`) cuya sesión ya se resolvió en el backend. Se usa
-  // cuando `resolveLocalSessions()` no vuelve a ofrecer esa sesión (porque su
-  // fila en `pendingSessions` ya no está `pending`) pero otra fuente local
-  // (el borrador, o la propia `pendingSessions`) sí conserva el id real.
-  async updateCampaignSessionId(id: string, realSessionId: string): Promise<void> {
-    await db
-      .update(syncQueue)
-      .set({ campaignSessionId: realSessionId })
-      .where(eq(syncQueue.id, id));
   },
 
   async getActiveBySurveyId(surveyId: string): Promise<SyncQueueEntry | null> {

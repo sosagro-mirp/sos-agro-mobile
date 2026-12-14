@@ -1,16 +1,13 @@
 import { extractFarmerLocally, type LocalFarmerDraft } from './extractFarmerLocally';
 import { extractCropsOffline } from './extractCropsOffline';
 import { cacheFarmerIdentity } from './cacheFarmerIdentity';
-import { applyPendingConsentToFarmer } from './applyPendingConsentToFarmer';
 import { surveyDraftStore } from '../storage/surveyDraftStore';
-import { sessionCropsStorage } from '../storage/sessionCropsStorage';
 import { coverageCacheStorage } from '../storage/coverageCache';
 import type { CropSummary } from '../types';
 
-// Spec 103 (DM7) — cierre del Registro (S_REG) sin conexión, extraído del
-// orquestador de campaña para compartirlo con «Productores → Nuevo». El flujo
-// de campaña conserva su comportamiento: con `campaignId` y `sessionId` aplica
-// el consentimiento y los cultivos de la sesión.
+// Spec 103 (DM7) — cierre del Registro (S_REG) sin conexión para «Productores →
+// Nuevo». Spec 104 (etapa C): sin campañas ya no hay consentimiento ni cultivos
+// de sesión que aplicar.
 
 export type RegistrationCompletionOutcome =
   | { kind: 'resolved'; farmerId: string; farmerName: string; isProvisional: boolean; crops: CropSummary[]; draft: LocalFarmerDraft }
@@ -27,7 +24,6 @@ export type RegistrationCompletionOutcome =
 export async function confirmLocalFarmer(
   draft: LocalFarmerDraft,
   registroSurveyId: string,
-  opts: { campaignId?: string; sessionId?: string } = {},
 ): Promise<{ farmerId: string; farmerName: string; isProvisional: boolean; crops: CropSummary[] }> {
   await cacheFarmerIdentity({
     farmerId: draft.farmerId,
@@ -45,18 +41,12 @@ export async function confirmLocalFarmer(
       documentId: draft.documentId,
     });
   }
-  const crops = await extractCropsOffline(registroSurveyId, opts.campaignId);
-  if (opts.sessionId) {
-    await applyPendingConsentToFarmer(opts.sessionId, draft.farmerId);
-    if (crops.length > 0) await sessionCropsStorage.save(opts.sessionId, crops);
-  }
+  const crops = await extractCropsOffline(registroSurveyId);
   return { farmerId: draft.farmerId, farmerName: draft.name, isProvisional: draft.isProvisional, crops };
 }
 
 export async function completeRegistrationOffline(params: {
   registroSurveyId: string;
-  campaignId?: string;
-  sessionId?: string;
 }): Promise<RegistrationCompletionOutcome> {
   const draft = await extractFarmerLocally(params.registroSurveyId);
   if (!draft) return { kind: 'pending' };
@@ -71,6 +61,6 @@ export async function completeRegistrationOffline(params: {
     };
   }
 
-  const resolved = await confirmLocalFarmer(draft, params.registroSurveyId, params);
+  const resolved = await confirmLocalFarmer(draft, params.registroSurveyId);
   return { kind: 'resolved', draft, ...resolved };
 }

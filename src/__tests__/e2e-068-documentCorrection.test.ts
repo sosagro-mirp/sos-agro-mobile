@@ -65,7 +65,6 @@ jest.mock('../sync/SyncQueueService', () => ({
 
 import { extractFarmer } from '../api/farmers';
 import { httpClient } from '../api/httpClient';
-import { useCampaignSessionStore } from '../store/useCampaignSessionStore';
 import { useInstrumentSurveyStore } from '../store/useInstrumentSurveyStore';
 import type { InstrumentSection } from '../types';
 
@@ -116,7 +115,6 @@ const RESPUESTAS_DIGITADAS = {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  useCampaignSessionStore.getState().reset();
   useInstrumentSurveyStore.getState().reset();
 });
 
@@ -185,52 +183,9 @@ describe('spec68 Fase 8 — rehidratación del store de S1a', () => {
   });
 });
 
-// ─── El modo corrección vive en el store de sesión ───────────────────────────
-
-describe('spec68 Fase 8 — modo corrección en la sesión de campaña', () => {
-  it('se activa apuntando a la pregunta del documento de S1a', () => {
-    useCampaignSessionStore
-      .getState()
-      .startDocumentCorrection(S1A_INSTRUMENT_ID, Q_DOCUMENTO);
-
-    expect(useCampaignSessionStore.getState().documentCorrection).toEqual({
-      instrumentId: S1A_INSTRUMENT_ID,
-      questionId: Q_DOCUMENTO,
-    });
-  });
-
-  it('al confirmar, cierra el modo y deja el documento pendiente de enviar', () => {
-    const store = useCampaignSessionStore.getState();
-    store.startDocumentCorrection(S1A_INSTRUMENT_ID, Q_DOCUMENTO);
-    store.applyDocumentCorrection(DOCUMENTO_CORREGIDO);
-
-    const state = useCampaignSessionStore.getState();
-    // El modo se cierra: la pantalla de pregunta vuelve a su flujo normal.
-    expect(state.documentCorrection).toBeNull();
-    expect(state.pendingCorrectedDocumentId).toBe(DOCUMENTO_CORREGIDO);
-  });
-
-  it('el documento pendiente se limpia una vez enviado', () => {
-    const store = useCampaignSessionStore.getState();
-    store.applyDocumentCorrection(DOCUMENTO_CORREGIDO);
-    store.clearPendingCorrectedDocumentId();
-
-    expect(
-      useCampaignSessionStore.getState().pendingCorrectedDocumentId,
-    ).toBeNull();
-  });
-
-  it('abandonar la sesión no deja el modo corrección colgado', () => {
-    const store = useCampaignSessionStore.getState();
-    store.startDocumentCorrection(S1A_INSTRUMENT_ID, Q_DOCUMENTO);
-    store.reset();
-
-    expect(useCampaignSessionStore.getState().documentCorrection).toBeNull();
-    expect(
-      useCampaignSessionStore.getState().pendingCorrectedDocumentId,
-    ).toBeNull();
-  });
-});
+// Spec 104 (etapa C) — el bloque «modo corrección en la sesión de campaña»
+// probaba `useCampaignSessionStore`, que se eliminó junto con el orquestador de
+// campañas (el modo «Corregir el documento» vivía ahí).
 
 // ─── Defecto B: la corrección tiene que viajar al backend ────────────────────
 

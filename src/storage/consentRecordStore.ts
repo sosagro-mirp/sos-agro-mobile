@@ -4,7 +4,9 @@ import { consentRecords } from './db/schema';
 
 export interface ConsentRecordDraft {
   id: string;
-  // Spec 103 — exactamente un ancla: sesión (campaña), productor o encuesta.
+  // Spec 103 — exactamente un ancla: productor o encuesta. `sessionId` (sesión
+  // de campaña) solo existe en constancias heredadas, anteriores a la etapa C del
+  // spec 104: ya no se escribe (ver SyncQueueService.processConsentEntry).
   sessionId?: string;
   farmerId?: string;
   surveyId?: string;
@@ -51,24 +53,6 @@ export const consentRecordStore = {
 
   async get(id: string): Promise<ConsentRecordDraft | null> {
     const row = await db.select().from(consentRecords).where(eq(consentRecords.id, id)).get();
-    return row ? mapRow(row) : null;
-  },
-
-  /**
-   * Hallazgo TC-078-013 (spec 78) — el consentimiento se puede registrar
-   * desde el aviso persistente antes de que exista un `farmerId` (nuevo
-   * encuestado, todavía llenando S1): `useSubmitConsent` no tiene a quién
-   * asociarlo en `farmerCache` en ese momento. Este lookup por `sessionId`
-   * es el puente para aplicarlo retroactivamente en cuanto el `farmerId` se
-   * resuelve (local u online) — ver `applyPendingConsentToFarmer`.
-   */
-  async getBySessionId(sessionId: string): Promise<ConsentRecordDraft | null> {
-    const row = await db
-      .select()
-      .from(consentRecords)
-      .where(eq(consentRecords.sessionId, sessionId))
-      .orderBy(desc(consentRecords.createdAt))
-      .get();
     return row ? mapRow(row) : null;
   },
 
@@ -128,13 +112,5 @@ export const consentRecordStore = {
 
   async markFailed(id: string): Promise<void> {
     await db.update(consentRecords).set({ status: 'failed' }).where(eq(consentRecords.id, id));
-  },
-
-  /** Remapea el sessionId provisional al real — ver SyncQueueService.resolveLocalSessions. */
-  async remapSession(localSessionId: string, realSessionId: string): Promise<void> {
-    await db
-      .update(consentRecords)
-      .set({ sessionId: realSessionId })
-      .where(eq(consentRecords.sessionId, localSessionId));
   },
 };

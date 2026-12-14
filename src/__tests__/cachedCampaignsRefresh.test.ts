@@ -1,7 +1,4 @@
 jest.mock('../lib/sentry', () => ({ captureError: jest.fn() }));
-jest.mock('../storage/campaignCache', () => ({
-  campaignCacheStorage: { clear: jest.fn(), save: jest.fn(), list: jest.fn() },
-}));
 jest.mock('../storage/instrumentCache', () => ({
   instrumentCacheStorage: {
     clear: jest.fn(),
@@ -12,10 +9,6 @@ jest.mock('../storage/instrumentCache', () => ({
 jest.mock('../storage/farmerCache', () => ({ farmerCacheStorage: { upsert: jest.fn() } }));
 jest.mock('../storage/consentDocumentCache', () => ({
   consentDocumentCacheStorage: { save: jest.fn() },
-}));
-jest.mock('../api/campaigns', () => ({
-  fetchActiveCampaigns: jest.fn(),
-  fetchCampaignRender: jest.fn(),
 }));
 jest.mock('../api/instruments', () => ({
   fetchInstrumentRender: jest.fn(),
@@ -37,36 +30,26 @@ jest.mock('../store/useCachedInstrumentsStore', () => ({
 }));
 
 import { useCachedCampaignsStore } from '../store/useCachedCampaignsStore';
-import { campaignCacheStorage } from '../storage/campaignCache';
 import { instrumentCacheStorage } from '../storage/instrumentCache';
-import { fetchActiveCampaigns } from '../api/campaigns';
 import { fetchInstrumentRender } from '../api/instruments';
 import { fetchCoverageSnapshot } from '../api/coverage';
 import { coverageCacheStorage } from '../storage/coverageCache';
 
-const campaign = {
-  campaignId: 'c1',
-  name: 'Campaña',
-  steps: [{ instrument: { instrumentId: 'i1' } }],
-};
-
 describe('useCachedCampaignsStore.refresh', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    useCachedCampaignsStore.setState({ campaigns: [campaign as never], error: null });
+    useCachedCampaignsStore.setState({ error: null });
   });
 
-  // Spec 104 (etapa A): refresh() ya no descarga campañas; la caché de campañas no
-  // se toca, y la falla a mitad de camino ahora es la de la foto de cobertura.
+  // Spec 104: refresh() ya no descarga campañas (etapa C: el cliente y la caché de
+  // campañas ya no existen); la falla a mitad de camino es la de la foto de cobertura.
   it('keeps the cache when the download fails midway', async () => {
     (fetchCoverageSnapshot as jest.Mock).mockRejectedValueOnce(new Error('Unauthorized'));
 
     await expect(useCachedCampaignsStore.getState().refresh()).rejects.toThrow('Unauthorized');
 
-    expect(campaignCacheStorage.clear).not.toHaveBeenCalled();
     expect(instrumentCacheStorage.clear).not.toHaveBeenCalled();
     expect(coverageCacheStorage.replaceAll).not.toHaveBeenCalled();
-    expect(useCachedCampaignsStore.getState().campaigns).toHaveLength(1);
   });
 
   it('replaces the cache only after everything downloaded', async () => {
@@ -81,8 +64,6 @@ describe('useCachedCampaignsStore.refresh', () => {
 
     await useCachedCampaignsStore.getState().refresh();
 
-    expect(fetchActiveCampaigns).not.toHaveBeenCalled();
-    expect(campaignCacheStorage.clear).not.toHaveBeenCalled();
     expect(instrumentCacheStorage.save).toHaveBeenCalledWith({ instrumentId: 'i1' });
     expect(coverageCacheStorage.replaceAll).toHaveBeenCalledTimes(1);
   });

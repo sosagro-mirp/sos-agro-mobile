@@ -16,8 +16,8 @@ export interface CreateSurveyPayload {
   townId?: string;
   vereda?: string;
   cropId?: string;
-  campaignSessionId?: string;
-  stepOrder?: number;
+  // Spec 104 (etapa C) — `campaignSessionId` y `stepOrder` ya no se envían: el
+  // backend responde 400 si llegan.
   // Spec 70, Fase 9 — id local del borrador (`local_survey_<uuid>`,
   // generateLocalId.ts). Reenviarlo en un reintento hace que el backend
   // devuelva la encuesta ya creada en vez de duplicarla.
@@ -39,35 +39,6 @@ export const getSurveyExtraction = (surveyId: string, opts?: RequestOptions) =>
 
 export const markSurveyAsSynced = (surveyId: string, opts?: RequestOptions) =>
   httpClient.patch<void>(endpoints.surveySync(surveyId), ...(opts ? [undefined, opts] as const : []));
-
-// Spec 70, Fase 4 — el endpoint solo descarta el duplicado; el reemplazo se
-// inicia por separado con `beginSurvey()`, igual que cualquier otro inicio
-// de instrumento (evita dejar una fila de reemplazo vacía si el encuestador
-// abandona después de sobrescribir).
-export interface OverwriteSurveyPayload {
-  surveyId: string;
-  sessionId: string;
-}
-
-export interface OverwriteSurveyResponse {
-  discardedSurveyId: string;
-}
-
-export const overwriteSurvey = (payload: OverwriteSurveyPayload) =>
-  httpClient.post<OverwriteSurveyResponse>(endpoints.surveyOverwrite, payload);
-
-export interface SkipStepPayload {
-  sessionId: string;
-  instrumentId: string;
-  stepOrder: number;
-}
-
-export interface SkipStepResponse {
-  surveyId: string;
-}
-
-export const skipStepApi = (payload: SkipStepPayload, opts?: RequestOptions) =>
-  httpClient.post<SkipStepResponse>(endpoints.surveySkipStep, payload, ...(opts ? [opts] : []));
 
 // Spec 92 — historial de encuestas realizadas por el encuestador.
 export interface GetMySurveysParams {

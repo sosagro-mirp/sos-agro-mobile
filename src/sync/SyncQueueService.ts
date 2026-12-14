@@ -1,14 +1,12 @@
 import { eq } from 'drizzle-orm';
 import { db } from '../storage/db/db';
-import { surveys, syncQueue } from '../storage/db/schema';
+import { surveys } from '../storage/db/schema';
 import { syncQueueStorage, type SyncQueueEntry } from '../storage/syncQueue';
 import { surveyDraftStore } from '../storage/surveyDraftStore';
-import { pendingSessionStorage } from '../storage/pendingSessions';
 import { farmerCacheStorage } from '../storage/farmerCache';
 import { instrumentCacheStorage } from '../storage/instrumentCache';
 import { submitResponsesBatch } from '../api/responses';
-import { createSurvey, getSurveyExtraction, markSurveyAsSynced, skipStepApi } from '../api/surveys';
-import { markSessionAsSynced, createCampaignSession } from '../api/campaignSessions';
+import { createSurvey, getSurveyExtraction, markSurveyAsSynced } from '../api/surveys';
 import { extractFarmer, DocumentIdCollisionError } from '../api/farmers';
 import { interpretExtraction } from '../lib/interpretExtraction';
 import { cacheFarmerIdentity, type FarmerIdentity } from '../lib/cacheFarmerIdentity';
@@ -18,17 +16,14 @@ import { findIncompleteNumericUnitAnswers } from '../lib/findIncompleteNumericUn
 import { discardedAnswersStorage } from '../storage/discardedAnswersStorage';
 import { isLocalId } from '../lib/isLocalId';
 import { useSyncStatusStore } from '../store/useSyncStatusStore';
-import { useCampaignSessionStore } from '../store/useCampaignSessionStore';
-import { NetworkError, ServerError, httpClient, type RequestOptions } from '../api/httpClient';
+import { NetworkError, httpClient, type RequestOptions } from '../api/httpClient';
 import { secureStorage } from '../storage/secureStorage';
 import { planOwnerSync } from '../lib/planOwnerSync';
 import { resolveSyncErrorAction } from '../lib/syncErrorAction';
 import { useAuthStore } from '../store/useAuthStore';
-import { shouldRetrySessionLater } from './planSessionRecovery';
 import { resolveDraftFarmerId } from './resolveDraftFarmerId';
 import { endpoints } from '../api/endpoints';
 import { logger } from '../lib/logger';
-import { sessionCropsStorage } from '../storage/sessionCropsStorage';
 import { captureError } from '../lib/sentry';
 import { MediaUploadService } from './MediaUploadService';
 import { changeRequestStorage } from '../storage/changeRequestStorage';
@@ -36,12 +31,15 @@ import { postChangeRequest, fetchMyResolved } from '../api/changeRequests';
 import { useChangeRequestStore } from '../store/useChangeRequestStore';
 import { farmPlotStore } from '../storage/farmPlotStore';
 import { createFarmPlot } from '../api/farmPlots';
-import type { CampaignSessionResponse } from '../types/campaign';
 import { consentRecordStore } from '../storage/consentRecordStore';
 import { sweepRegistrationConsents } from '../lib/registrationConsentSweep';
 import { shouldRefreshCoverageAfterRun } from '../lib/shouldRefreshCoverageAfterRun';
 import { submitConsent } from '../api/consents';
-import { buildConsentSyncPayload, remapConsentSessionId } from './consentSync';
+import {
+  findLegacySessionFarmerId,
+  LEGACY_CONSENT_WITHOUT_FARMER,
+  LEGACY_SKIP_STEP_RETIRED,
+} from './legacyCampaignIngest';
 import { resolveRegistrationFlowCode } from '../lib/instrumentCodeAliases';
 import { isAnchorComplete } from '../lib/surveyAnchor';
 import { resolveConsentAnchorForSync, buildAnchoredConsentPayload } from '../lib/consentAnchor';
@@ -168,13 +166,6 @@ class SyncQueueServiceClass {
         logger.info(`[Sync] waiting for owner(s) to sign in online: ${plan.waiting.join(', ')}`);
       }
 
-      // Resolve any provisional sessions before processing the queue.
-      try {
-        if (canSendAnything) await this.resolveLocalSessions();
-      } catch (err) {
-        logger.error('[Sync] resolveLocalSessions failed, continuing anyway', err);
-      }
-
       // Flush pending change requests before processing surveys.
       try {
         if (canSendAnything) await this.flushPendingChangeRequests();
@@ -197,9 +188,9 @@ class SyncQueueServiceClass {
         logger.error('[Sync] sweepRegistrationConsents failed, continuing anyway', err);
       }
 
-      // Spec 88 — una entrada por corrida. `resolveCampaignSession()` devuelve a
-      // `pending` la entrada que aplaza (spec 81), así que sin esta lista el
-      // bucle la recibiría de nuevo en el siguiente `dequeueNextPending()` y
+      // Spec 88 — una entrada por corrida. Una entrada aplazada (p. ej. una
+      // constancia cuya encuesta ancla aún no existe) vuelve a `pending`, así
+      // que sin esta lista el bucle la recibiría de nuevo en el siguiente `dequeueNextPending()` y
       // giraría indefinidamente, bloqueando el hilo de JS. Se detectó
       // congelando la app en la ronda manual del test-088 (y de nuevo en la del
       // test-086, al combinarse con el bucle por dueño).
@@ -360,165 +351,6 @@ class SyncQueueServiceClass {
     }
   }
 
-  private async resolveLocalSessions(): Promise<void> {
-    const pending = await pendingSessionStorage.listPending();
-
-    for (const session of pending) {
-      // Spec 86 (D6): la sesión provisional se crea con el token de quien la
-      // abrió (`session.userId`), no con el de quien use la tablet ahora.
-      const storedToken = await this.tokenFor(session.userId);
-      if (session.userId && (!storedToken || this.failedTokens.get(session.userId) === storedToken)) {
-        logger.info(`[Sync] session ${session.localSessionId} waits for its owner to sign in`);
-        continue;
-      }
-      if (!session.userId && !this.hasActiveToken) continue;
-      const sessionAuth: [RequestOptions] | [] = storedToken ? [{ authToken: storedToken }] : [];
-      const sessionToken = storedToken;
-
-      try {
-        let farmerIdForBackend: string | undefined = session.farmerId;
-
-        // If the farmerId is provisional, don't send it — backend will assign after extractFarmer.
-        if (farmerIdForBackend && isLocalId(farmerIdForBackend)) {
-          farmerIdForBackend = undefined;
-        }
-
-        const localCrops = await sessionCropsStorage.get(session.localSessionId);
-        const cropIds = localCrops.map((c) => c.cropId);
-
-        let sessionResponse: CampaignSessionResponse;
-        try {
-          sessionResponse = await createCampaignSession(
-            {
-              campaignId: session.campaignId,
-              userId: session.userId,
-              ...(farmerIdForBackend ? { farmerId: farmerIdForBackend } : {}),
-              ...(cropIds.length > 0 ? { cropIds } : {}),
-            },
-            ...sessionAuth,
-          );
-        } catch (createErr) {
-          // The farmerId was cached on this device but has since been
-          // deleted on the backend (e.g. cleanup of a prior test round):
-          // invalidate the stale entry and retry as a new farmer instead of
-          // marking the whole session as failed (see spec 49, Bug C).
-          if (
-            createErr instanceof ServerError &&
-            createErr.status === 404 &&
-            createErr.message === 'Farmer not found' &&
-            farmerIdForBackend
-          ) {
-            await farmerCacheStorage.remove(farmerIdForBackend);
-            logger.warn(
-              `[Sync] farmerId ${farmerIdForBackend} no longer exists on the backend, retrying session ${session.localSessionId} without it`,
-            );
-            sessionResponse = await createCampaignSession(
-              {
-                campaignId: session.campaignId,
-                userId: session.userId,
-                ...(cropIds.length > 0 ? { cropIds } : {}),
-              },
-              ...sessionAuth,
-            );
-          } else {
-            throw createErr;
-          }
-        }
-
-        const realSessionId = sessionResponse.sessionId;
-        const localSessionId = session.localSessionId;
-
-        // Remap all surveys and syncQueue entries that reference the provisional session.
-        await db
-          .update(surveys)
-          .set({ campaignSessionId: realSessionId })
-          .where(eq(surveys.campaignSessionId, localSessionId));
-
-        await db
-          .update(syncQueue)
-          .set({ campaignSessionId: realSessionId })
-          .where(eq(syncQueue.campaignSessionId, localSessionId));
-
-        // Spec 78 — consent_records.session_id vive fuera de syncQueue (lo
-        // consulta processConsentEntry por su propio id, no por
-        // campaignSessionId), así que necesita su propio remapeo aquí.
-        await consentRecordStore.remapSession(localSessionId, realSessionId);
-
-        await pendingSessionStorage.resolve(localSessionId, realSessionId);
-
-        // Update the active store if this session is still open.
-        const storeState = useCampaignSessionStore.getState();
-        if (storeState.localSessionId === localSessionId) {
-          storeState.resolveSession(realSessionId);
-        }
-
-        logger.info(`[Sync] resolved local session ${localSessionId} → ${realSessionId}`);
-      } catch (err) {
-        const action = resolveSyncErrorAction(err);
-        if (action === 'retry_auth') {
-          // Spec 86 (CA-7): un 401 NO marca la sesión como fallida (arrastraría
-          // en cascada todas sus encuestas). Queda pendiente hasta renovar.
-          if (session.userId && sessionToken) this.failedTokens.set(session.userId, sessionToken);
-          logger.warn(`[Sync] 401 resolving session ${session.localSessionId}, leaving pending`);
-          continue;
-        }
-        if (action === 'retry_transient') {
-          logger.warn('[Sync] 429 resolving sessions, will retry later');
-          this.stopRun = true;
-          break;
-        }
-        // Spec 88, criterio 7 — ningún error transitorio marca la sesión como
-        // `failed` (arrastraría a `failed_validation` todas sus encuestas).
-        if (shouldRetrySessionLater(err)) {
-          logger.error(
-            `[Sync] error transitorio resolviendo la sesión ${session.localSessionId}, sigue pendiente y se reintenta luego`,
-            err,
-          );
-          break;
-        } else {
-          logger.error(`[Sync] failed to resolve session ${session.localSessionId}`, err);
-          captureError(err, { localSessionId: session.localSessionId });
-          await pendingSessionStorage.markFailed(session.localSessionId);
-        }
-      }
-    }
-  }
-
-  // Spec 71 — intenta reparar una entrada de la cola cuyo `campaignSessionId`
-  // apunta a un id local que `resolveLocalSessions()` ya no va a resolver
-  // (porque la fila de `pendingSessions` correspondiente dejó de estar
-  // `pending`). Dos fuentes locales pueden conservar el id real:
-  //   1. El borrador (`surveys.campaignSessionId`): existía cuando
-  //      `resolveLocalSessions()` hizo el remapeo, así que si el id ya no es
-  //      local, es el id real.
-  //   2. `pendingSessions.realSessionId`: se persiste en `resolve()` aunque
-  //      la fila ya no aparezca en `listPending()`.
-  // Devuelve el id real si logró repararla, o `null` si ninguna fuente local
-  // lo tiene (llamador decide si sigue esperando o reporta el bloqueo).
-  private async repairLocalCampaignSession(entry: SyncQueueEntry): Promise<string | null> {
-    const localSessionId = entry.campaignSessionId!;
-
-    const draft = await surveyDraftStore.loadDraft(entry.surveyId);
-    if (draft?.campaignSessionId && !isLocalId(draft.campaignSessionId)) {
-      await syncQueueStorage.updateCampaignSessionId(entry.id, draft.campaignSessionId);
-      logger.info(
-        `[Sync] repaired entry ${entry.id}: campaignSessionId ${localSessionId} → ${draft.campaignSessionId} (from draft)`,
-      );
-      return draft.campaignSessionId;
-    }
-
-    const pendingSession = await pendingSessionStorage.getByLocal(localSessionId);
-    if (pendingSession?.status === 'resolved' && pendingSession.realSessionId) {
-      await syncQueueStorage.updateCampaignSessionId(entry.id, pendingSession.realSessionId);
-      logger.info(
-        `[Sync] repaired entry ${entry.id}: campaignSessionId ${localSessionId} → ${pendingSession.realSessionId} (from pendingSessions)`,
-      );
-      return pendingSession.realSessionId;
-    }
-
-    return null;
-  }
-
   // Spec 81, Fase 3 — `interactive` distingue el camino donde hay un
   // encuestador esperando en pantalla (processSurveyNow()) del ciclo de
   // fondo (processAll()). En el primero, handleNetworkError() no debe
@@ -537,7 +369,7 @@ class SyncQueueServiceClass {
     if (entry.itemType === 'farm-plot') {
       await this.processFarmPlotEntry(entry, interactive);
     } else if (entry.itemType === 'skip-step') {
-      await this.processSkipStepEntry(entry, interactive);
+      await this.processLegacySkipStepEntry(entry);
     } else if (entry.itemType === 'consent') {
       await this.processConsentEntry(entry, interactive);
     } else {
@@ -546,12 +378,10 @@ class SyncQueueServiceClass {
   }
 
   // Spec 78 — entry.surveyId guarda el id local de `consent_records` (mismo
-  // convenio que farm-plot con farmPlotId). entry.campaignSessionId es el
-  // sessionId (local o real) — resolveLocalSessions() ya lo remapea junto
-  // con surveys/syncQueue; consentRecordStore.remapSession() lo replica para
-  // esta tabla. Un 4xx aquí NUNCA debe frenar el resto de la cola: la
-  // constancia perdida se reporta para reconciliar desde el panel (ver
-  // "Puntos delicados", 2, en spec/78_consentimiento_informado_tratamiento_datos.md).
+  // convenio que farm-plot con farmPlotId). Spec 103 (DM9): la constancia se
+  // ancla a un productor o a una encuesta. Un 4xx aquí NUNCA debe frenar el
+  // resto de la cola: la constancia perdida se reporta para reconciliar desde
+  // el panel (ver "Puntos delicados", 2, en spec/78_consentimiento_informado_tratamiento_datos.md).
   private async processConsentEntry(entry: SyncQueueEntry, interactive = false): Promise<void> {
     await syncQueueStorage.markInFlight(entry.id);
 
@@ -567,75 +397,46 @@ class SyncQueueServiceClass {
         return;
       }
 
-      // Spec 103 (DM9) — constancia sin sesión: ancla farmerId o surveyId.
-      if (!draft.sessionId && (draft.farmerId || draft.surveyId)) {
-        const outcome = await resolveConsentAnchorForSync(draft, {
-          backendSurveyIdOf: (localId) => surveyDraftStore.getBackendSurveyId(localId),
-        });
-        if (outcome.kind === 'defer') {
-          // Vuelve a pending sin contar intento; no es un fallo.
-          await syncQueueStorage.resetInFlightToRetryById(entry.id);
-          logger.info(`[Sync] consent entry ${entry.id} deferred: ${outcome.reason}`);
+      // Spec 104 (etapa C) — una constancia heredada de una sesión de campaña ya no
+      // puede anclarse a la sesión (el backend responde 400): se ancla al productor
+      // de esa sesión, si el dispositivo lo conoce.
+      let anchorInput: { farmerId?: string; surveyId?: string } = {
+        farmerId: draft.farmerId,
+        surveyId: draft.surveyId,
+      };
+      if (draft.sessionId && !draft.farmerId && !draft.surveyId) {
+        const sessionFarmerId = await this.legacySessionFarmerFor(draft.sessionId);
+        if (!sessionFarmerId) {
+          logger.warn(`[Sync] legacy consent entry ${entry.id} has no farmer to anchor to`);
+          await consentRecordStore.markFailed(draft.id);
+          await syncQueueStorage.markFailedValidation(entry.id, LEGACY_CONSENT_WITHOUT_FARMER);
           return;
         }
-        const response = await submitConsent(
-          buildAnchoredConsentPayload(draft, outcome.anchor),
-          ...this.authArgs(entry),
-        );
-        await consentRecordStore.markSynced(draft.id);
-        await syncQueueStorage.markSynced(entry.id);
-        logger.info(`[Sync] processed anchored consent entry ${entry.id} → ${response.consentRecordId}`);
-        this.consecutiveNetworkFailures = 0;
-        return;
+        // Un productor provisional se traduce al real por documento si la caché ya
+        // lo conoce; si no, la constancia espera (sin contar intento) a que la
+        // extracción de su Registro lo remapee en las encuestas de la sesión.
+        const realFarmerId = isLocalId(sessionFarmerId)
+          ? await resolveDraftFarmerId(sessionFarmerId, this.farmerCacheLookup)
+          : sessionFarmerId;
+        anchorInput = { farmerId: realFarmerId ?? sessionFarmerId };
       }
 
-      const resolved = await this.resolveCampaignSession(entry);
-      if (!resolved) return;
-      entry = resolved;
-
-      if (!entry.campaignSessionId) {
-        const detail = `Entrada consent sin campaignSessionId — entry ${entry.id}`;
-        logger.error(`[Sync] ${detail}`);
-        captureError(new Error(detail), { entryId: entry.id });
-        await consentRecordStore.markFailed(entry.surveyId);
-        await syncQueueStorage.markFailedValidation(entry.id, detail);
-        return;
-      }
-
-      // M2 (auditoría spec 78) — antes se reconstruía el payload en línea y
-      // `buildConsentSyncPayload`/`remapConsentSessionId` quedaban sin
-      // ningún llamador real, solo cubiertos por su propio test. `remap`
-      // aquí es un resguardo defensivo: `resolveCampaignSession` ya garantiza
-      // que `entry.campaignSessionId` no es local a esta altura (o esta
-      // función ya retornó antes), así que en el camino normal es un no-op —
-      // pero si esa garantía se rompe algún día, lanza en vez de mandarle al
-      // backend un `sessionId` `local_…` que fallaría igual, solo que con un
-      // 400 menos claro.
-      const remapped = remapConsentSessionId(
-        { localId: draft.id, sessionId: entry.campaignSessionId },
-        { [entry.campaignSessionId]: entry.campaignSessionId },
-      );
-      const payload = buildConsentSyncPayload({
-        localId: draft.id,
-        sessionId: remapped.sessionId,
-        consentDocumentId: draft.consentDocumentId,
-        respondentName: draft.respondentName,
-        acceptedDataProcessing: draft.acceptedDataProcessing,
-        acceptedPhoto: draft.acceptedPhoto,
-        acceptedAudio: draft.acceptedAudio,
-        acceptedVideo: draft.acceptedVideo,
-        acceptedFollowUpContact: draft.acceptedFollowUpContact,
-        acceptedAt: draft.acceptedAt,
+      const outcome = await resolveConsentAnchorForSync(anchorInput, {
+        backendSurveyIdOf: (localId) => surveyDraftStore.getBackendSurveyId(localId),
       });
-
-      const response = await submitConsent(payload, ...this.authArgs(entry));
-
+      if (outcome.kind === 'defer') {
+        // Vuelve a pending sin contar intento; no es un fallo.
+        await syncQueueStorage.resetInFlightToRetryById(entry.id);
+        logger.info(`[Sync] consent entry ${entry.id} deferred: ${outcome.reason}`);
+        return;
+      }
+      const response = await submitConsent(
+        buildAnchoredConsentPayload(draft, outcome.anchor),
+        ...this.authArgs(entry),
+      );
       await consentRecordStore.markSynced(draft.id);
       await syncQueueStorage.markSynced(entry.id);
-
-      logger.info(
-        `[Sync] processed consent entry ${entry.id} → ${response.consentRecordId}`,
-      );
+      logger.info(`[Sync] processed anchored consent entry ${entry.id} → ${response.consentRecordId}`);
       this.consecutiveNetworkFailures = 0;
     } catch (error) {
       if (await this.deferOnAuthOrRateLimit(entry, error)) return;
@@ -653,122 +454,39 @@ class SyncQueueServiceClass {
     }
   }
 
-  // Spec 70, Fase 10 — el salto de paso hecho sin conexión llega aquí en vez
-  // de caer en processSurveyEntry, que descartaría la entrada en silencio por
-  // no tener respuestas (es un vacío deliberado, no un abandono). Envía el
-  // marcador vía el mismo endpoint que usa el camino online
-  // (POST /api/surveys/skip-step), para que el estado final de la campaña sea
-  // idéntico sin importar si hubo conexión en el momento de saltar.
-  private async processSkipStepEntry(entry: SyncQueueEntry, interactive = false): Promise<void> {
-    await syncQueueStorage.markInFlight(entry.id);
-
-    try {
-      const resolved = await this.resolveCampaignSession(entry);
-      if (!resolved) return;
-      entry = resolved;
-
-      if (!entry.campaignSessionId || !entry.instrumentId || entry.stepOrder == null) {
-        const detail = `Entrada skip-step incompleta — sessionId: ${entry.campaignSessionId}, instrumentId: ${entry.instrumentId}, stepOrder: ${entry.stepOrder}`;
-        logger.error(`[Sync] ${detail} — entry ${entry.id}`);
-        captureError(new Error(detail), { entryId: entry.id });
-        await syncQueueStorage.markFailedValidation(entry.id, detail);
-        return;
-      }
-
-      await skipStepApi(
-        {
-          sessionId: entry.campaignSessionId,
-          instrumentId: entry.instrumentId,
-          stepOrder: entry.stepOrder,
-        },
-        ...this.authArgs(entry),
-      );
-
-      await syncQueueStorage.markSynced(entry.id);
-      // El borrador local (creado por handleSkip() antes de encolar) ya
-      // quedó en status 'completed'; marcarlo synced evita que quede
-      // colgando en la vista de la app aunque no aparezca en Borradores.
-      await surveyDraftStore.markSynced(entry.surveyId);
-
-      logger.info(`[Sync] processed skip-step entry ${entry.id} for session ${entry.campaignSessionId}`);
-      this.consecutiveNetworkFailures = 0;
-    } catch (error) {
-      if (await this.deferOnAuthOrRateLimit(entry, error)) return;
-      if (error instanceof NetworkError) {
-        logger.error('[Sync] network error (skip-step)', error);
-        await this.handleNetworkError(entry, interactive);
-      } else {
-        logger.error('[Sync] validation error (skip-step)', error);
-        captureError(error, { entryId: entry.id, surveyId: entry.surveyId });
-        const detail = error instanceof Error ? error.message : String(error);
-        await syncQueueStorage.markFailedValidation(entry.id, detail);
-        this.consecutiveNetworkFailures = 0;
-      }
-    }
+  // Spec 104 (etapa C) — un salto de paso de campaña hecho sin conexión ya no
+  // tiene a dónde ir (`skip-step` se retiró). No lleva respuestas, así que no se
+  // pierde nada: queda en `failed_validation` con un mensaje explícito en vez de
+  // reintentarse para siempre o desaparecer en silencio.
+  private async processLegacySkipStepEntry(entry: SyncQueueEntry): Promise<void> {
+    logger.warn(`[Sync] legacy skip-step entry ${entry.id} can no longer be sent (campaigns retired)`);
+    await syncQueueStorage.markFailedValidation(entry.id, LEGACY_SKIP_STEP_RETIRED);
   }
 
-  // Repara el campaignSessionId de `entry` si sigue apuntando a un id local
-  // (spec 71), o marca la entrada aplazada/fallida y devuelve `null` cuando
-  // el llamador debe cortar el procesamiento ahí mismo. Compartido por
-  // processSurveyEntry y processSkipStepEntry (spec 70, Fase 10) — antes solo
-  // vivía dentro de processSurveyEntry, y skip-step necesita exactamente la
-  // misma resolución para llamar a POST /api/surveys/skip-step con un
-  // sessionId real.
-  private async resolveCampaignSession(entry: SyncQueueEntry): Promise<SyncQueueEntry | null> {
-    if (!entry.campaignSessionId || !isLocalId(entry.campaignSessionId)) {
-      return entry;
-    }
+  private readonly farmerCacheLookup = {
+    documentoDe: async (id: string) => (await farmerCacheStorage.get(id))?.documentId ?? null,
+    idRealDe: async (doc: string) => (await farmerCacheStorage.getByDocumentId(doc))?.farmerId ?? null,
+  };
 
-    // If the campaign session is still provisional, try to repair it before
-    // giving up. Spec 71 — antes esto solo aplazaba la entrada de forma
-    // indefinida: si la fila de `pendingSessions` que le correspondía ya no
-    // está `pending` (porque se resolvió *después* de que esta entrada se
-    // encoló — condición de carrera entre el remapeo de
-    // resolveLocalSessions() y la copia de campaignSessionId en memoria de
-    // useInstrumentSurveyStore), `resolveLocalSessions()` nunca vuelve a
-    // ofrecerla y la entrada quedaba congelada para siempre, en silencio.
-    const repaired = await this.repairLocalCampaignSession(entry);
-    if (repaired) {
-      return { ...entry, campaignSessionId: repaired };
-    }
-
-    const pendingSession = await pendingSessionStorage.getByLocal(entry.campaignSessionId);
-    if (pendingSession?.status === 'pending') {
-      // Espera legítima: la sesión sigue en cola de resolución. Spec 81,
-      // Fase 3 — el llamador (processSurveyEntry/processSkipStepEntry) ya
-      // marcó esta entrada `in_flight` antes de llegar aquí; devolverla a
-      // `pending` explícitamente evita que quede varada hasta que corra un
-      // `processAll()` de fondo (su único `finally` la rescataba antes),
-      // algo que `processSurveyNow()` nunca ejecuta por sí solo. Por `id`,
-      // no por `surveyId` (corrección de auditoría,
-      // docs/reports/auditorias/37-…): el mismo `surveyId` puede tener otra
-      // entrada legítimamente en vuelo (ej. una `skip-step` hermana).
-      await syncQueueStorage.resetInFlightToRetryById(entry.id);
-      logger.warn(`[Sync] campaign session not yet resolved for entry ${entry.id}, deferring`);
+  // Spec 104 (etapa C) — productor de una sesión de campaña heredada. Un fallo de
+  // lectura local no debe tumbar la corrida: se trata como «sin productor».
+  private async legacySessionFarmerFor(sessionId: string): Promise<string | null> {
+    try {
+      return await findLegacySessionFarmerId(sessionId);
+    } catch (err) {
+      logger.warn(
+        `[Sync] could not read the farmer of legacy session ${sessionId}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
       return null;
     }
-
-    // No hay ninguna fuente local que resuelva este id (la fila no existe, o
-    // quedó `failed`) — no aplazar más. Reportar en vez de callar.
-    const detail = `Sesión de campaña local sin resolución posible: ${entry.campaignSessionId}`;
-    logger.error(`[Sync] ${detail} — entry ${entry.id}`);
-    captureError(new Error(detail), {
-      surveyId: entry.surveyId,
-      entryId: entry.id,
-      localSessionId: entry.campaignSessionId,
-    });
-    await syncQueueStorage.markFailedValidation(entry.id, detail);
-    return null;
   }
 
   private async processSurveyEntry(entry: SyncQueueEntry, interactive = false): Promise<void> {
     await syncQueueStorage.markInFlight(entry.id);
 
     try {
-      const resolved = await this.resolveCampaignSession(entry);
-      if (!resolved) return;
-      entry = resolved;
-
       // Spec 70, Fase 3 — decidir si hay contenido real ANTES de materializar,
       // usando el borrador (`draft.answers`), no el payload de envío. Antes,
       // materializar pasaba siempre que `isLocalId(entry.surveyId)`, sin mirar
@@ -841,16 +559,11 @@ class SyncQueueServiceClass {
       // Spec 96 — el backend extrae dentro del batch; aquí solo se lee el resultado.
       await this.syncExtractionResult(entry, realSurveyId);
 
-      if (entry.campaignSessionId) {
-        await markSessionAsSynced(entry.campaignSessionId, ...this.authArgs(entry));
-      }
-
       // Non-blocking telemetry — ignore errors
       httpClient.post(
         endpoints.telemetrySync,
         {
           surveyId: realSurveyId,
-          campaignSessionId: entry.campaignSessionId,
           attempts: entry.attempts,
         },
         ...this.authArgs(entry),
@@ -972,12 +685,18 @@ class SyncQueueServiceClass {
     const flowCode = instrument ? resolveRegistrationFlowCode(instrument.code) : null;
     const backendResuelveIdentidad = flowCode === 'REG' || flowCode === 'S1' || flowCode === 'S2';
 
+    // Spec 104 (etapa C) — un borrador de campaña heredado sin productor propio
+    // se ancla al productor de su sesión (el backend ya no lo hereda de ella).
+    const legacySessionId = draft.campaignSessionId ?? entry.campaignSessionId;
+    const draftFarmerId =
+      draft.farmerId ??
+      (legacySessionId && !backendResuelveIdentidad
+        ? ((await this.legacySessionFarmerFor(legacySessionId)) ?? undefined)
+        : undefined);
+
     const farmerIdParaBackend = backendResuelveIdentidad
       ? undefined
-      : await resolveDraftFarmerId(draft.farmerId, {
-          documentoDe: async (id) => (await farmerCacheStorage.get(id))?.documentId ?? null,
-          idRealDe: async (doc) => (await farmerCacheStorage.getByDocumentId(doc))?.farmerId ?? null,
-        });
+      : await resolveDraftFarmerId(draftFarmerId, this.farmerCacheLookup);
 
     // Spec 103 — anclas de finca y cultivo del flujo por productor. Un contexto
     // incompleto (cultivo sin finca) no se envía: queda en failed_validation.
@@ -988,13 +707,12 @@ class SyncQueueServiceClass {
     const { surveyId: realSurveyId } = await createSurvey(
       {
         instrumentIds: [draft.instrumentId],
-        campaignSessionId: entry.campaignSessionId,
+        // Spec 104 (etapa C) — nunca `campaignSessionId` ni `stepOrder` (400).
         ...(draft.farmId ? { farmId: draft.farmId } : {}),
         ...(draft.farmCropId ? { farmCropId: draft.farmCropId } : {}),
         clientSurveyId: entry.surveyId,
         ...(farmerIdParaBackend ? { farmerId: farmerIdParaBackend } : {}),
         ...(clientFarmerId ? { clientFarmerId } : {}),
-        ...(entry.stepOrder != null ? { stepOrder: entry.stepOrder } : {}),
       },
       ...this.authArgs(entry),
     );
@@ -1022,10 +740,6 @@ class SyncQueueServiceClass {
       // Spec 84 — `REG` reemplaza a S1+S2; `S1`/`S2` siguen por borradores viejos.
       const code = resolveRegistrationFlowCode(instrument.code);
       if (code !== 'REG' && code !== 'S1' && code !== 'S2') return;
-
-      // D-96-7 / auditoría 41 — si el orquestador en línea espera esta encuesta,
-      // él lee la extracción y, ante una colisión, le pregunta al encuestador.
-      if (this.isAwaitedByOnlineOrchestrator(entry.surveyId)) return;
 
       let outcome: ReturnType<typeof interpretExtraction> = interpretExtraction(
         await getSurveyExtraction(realSurveyId, ...this.authArgs(entry)),
@@ -1115,10 +829,6 @@ class SyncQueueServiceClass {
       phone?: string | null;
     },
   ): Promise<void> {
-    if (entry.campaignSessionId) {
-      await sessionCropsStorage.save(entry.campaignSessionId, r.crops ?? []);
-    }
-
     // Fila provisional: el alias del backend, o el id que viajó en el borrador.
     const draft = await surveyDraftStore.loadDraft(entry.surveyId);
     const localFarmerId =
@@ -1144,11 +854,6 @@ class SyncQueueServiceClass {
             err instanceof Error ? err.message : String(err)
           }`,
         );
-      }
-
-      const storeState = useCampaignSessionStore.getState();
-      if (storeState.localFarmerId === localFarmerId) {
-        storeState.resolveFarmer(r.farmerId);
       }
 
       try {
@@ -1187,21 +892,6 @@ class SyncQueueServiceClass {
     }
 
     logger.info(`[Sync] extraction applied for survey ${entry.surveyId}`);
-  }
-
-  // ¿Hay una sesión en primer plano, con conexión, cuya fase de inyección
-  // (Registro o S1) espera justo esta encuesta? `registroSurveyId` y
-  // `s1SurveyId` guardan el mismo id local con el que `enqueueSubmission()`
-  // encola la entrada. Sin conexión el orquestador toma la rama local
-  // (`extractFarmerLocally()`) y no volvería a consultar al backend, así que
-  // ahí — y en cualquier sincronización sin sesión activa — se mantiene la
-  // resolución diferida del spec 68, Fase 5.
-  private isAwaitedByOnlineOrchestrator(localSurveyId: string): boolean {
-    const { injectionPhase, registroSurveyId, s1SurveyId } = useCampaignSessionStore.getState();
-    const awaited =
-      (injectionPhase === 'registro' && registroSurveyId === localSurveyId) ||
-      (injectionPhase === 's1' && s1SurveyId === localSurveyId);
-    return awaited && useSyncStatusStore.getState().isOnline === true;
   }
 
   private async buildPayload(entry: SyncQueueEntry, realSurveyId: string) {

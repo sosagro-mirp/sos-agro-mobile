@@ -6,15 +6,13 @@
  * ARRANCA EN ROJO: `src/lib/legacyCampaignDraft.ts` no existe y la pestaña
  * `campaign/index` sigue visible en `app/(tabs)/_layout.tsx`.
  *
- * ── Contrato ────────────────────────────────────────────────────────────────
+ * ── Contrato (etapa C) ──────────────────────────────────────────────────────
  *   // src/lib/legacyCampaignDraft.ts
  *   export type LegacyDraftResume =
  *     | { kind: 'anchored'; instrumentId: string; surveyId: string;
  *         context: ApplyContext;            // de ./surveyAnchor
- *         campaignSessionId: string;        // se conserva: la ingesta heredada
- *                                           // sigue enviándolo hasta la etapa C
  *         returnTo: string }                // `/productores/{farmerId}`
- *     | { kind: 'orchestrator'; campaignSessionId: string };
+ *     | { kind: 'unanchored' };
  *
  *   export function resolveLegacyDraftResume(
  *     draft: { surveyId: string; instrumentId: string;
@@ -26,8 +24,10 @@
  *       `applyContextFromDraft` del 103).
  *     - Con sesión y productor (`draft.farmerId` o, si falta, `session.farmerId`)
  *       → 'anchored'. Finca y cultivo solo si vienen en el borrador y forman un
- *       ancla completa (un cultivo sin finca se descarta).
- *     - Con sesión y sin productor → 'orchestrator' (se conserva hasta la etapa C).
+ *       ancla completa (un cultivo sin finca se descarta). La sesión ya no viaja
+ *       (el backend la rechaza desde la etapa C).
+ *     - Con sesión y sin productor → 'unanchored' (el orquestador se retiró en la
+ *       etapa C): se reanuda como un borrador sin contexto.
  */
 import * as fs from 'fs';
 import * as path from 'path';
@@ -39,10 +39,9 @@ type LegacyDraftResume =
       instrumentId: string;
       surveyId: string;
       context: ApplyContext;
-      campaignSessionId: string;
       returnTo: string;
     }
-  | { kind: 'orchestrator'; campaignSessionId: string };
+  | { kind: 'unanchored' };
 type Resolver = (
   draft: {
     surveyId: string;
@@ -89,7 +88,6 @@ describe('Spec 104 — C12: resolveLegacyDraftResume', () => {
       instrumentId: 'i-1',
       surveyId: 'local-survey-1',
       context: { farmerId: FARMER, farmId: FARM, farmCropId: FARM_CROP },
-      campaignSessionId: SESSION,
       returnTo: `/productores/${FARMER}`,
     });
   });
@@ -117,22 +115,21 @@ describe('Spec 104 — C12: resolveLegacyDraftResume', () => {
     expect((result as { context: ApplyContext }).context.farmCropId).toBeUndefined();
   });
 
-  it('sin productor ni en el borrador ni en la sesión, sigue por el orquestador', () => {
+  it('sin productor ni en el borrador ni en la sesión, se reanuda sin ancla (etapa C: sin orquestador)', () => {
     expect(
       loadResolver()({ ...base, campaignSessionId: SESSION }, { farmerId: null }),
-    ).toEqual({ kind: 'orchestrator', campaignSessionId: SESSION });
+    ).toEqual({ kind: 'unanchored' });
   });
 });
 
-describe('Spec 104 — C12: la pestaña «Campañas» está oculta', () => {
-  it('la pantalla campaign/index se declara con href: null', () => {
-    const layout = fs.readFileSync(
-      path.resolve(__dirname, '../../app/(tabs)/_layout.tsx'),
-      'utf8',
-    );
-    const start = layout.indexOf('name="campaign/index"');
-    expect(start).toBeGreaterThan(-1);
-    const block = layout.slice(start, layout.indexOf('/>', start));
-    expect(block).toMatch(/href:\s*null/);
+describe('Spec 104 — C12/C24: la pestaña «Campañas» ya no existe (etapa C)', () => {
+  it('ni la pantalla campaign/index ni el orquestador existen, y el layout no los declara', () => {
+    const exists = (rel: string) => fs.existsSync(path.resolve(__dirname, rel));
+    expect(exists('../../app/(tabs)/campaign')).toBe(false);
+    expect(exists('../../app/campaign')).toBe(false);
+    const tabs = fs.readFileSync(path.resolve(__dirname, '../../app/(tabs)/_layout.tsx'), 'utf8');
+    expect(tabs).not.toContain('name="campaign/index"');
+    const root = fs.readFileSync(path.resolve(__dirname, '../../app/_layout.tsx'), 'utf8');
+    expect(root).not.toMatch(/name="campaign\//);
   });
 });

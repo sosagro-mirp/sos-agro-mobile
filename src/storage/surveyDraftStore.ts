@@ -4,18 +4,18 @@ import { surveys, responses, farmerCache, pendingSessions, instrumentCache, sync
 import type { InstrumentDraftAnswer, InstrumentResponse } from '../types';
 import { buildLocalFinishedSurveys } from '../lib/buildLocalFinishedSurveys';
 import type { LocalFinishedSurvey } from '../lib/mergeCompletedSurveys';
-import type { CompletedStepLocal } from '../lib/planNextStepAfterCompletion';
 import { secureStorage } from './secureStorage';
 
 export interface SurveyDraft {
   surveyId: string;
   instrumentId: string;
+  // Spec 104 (etapa C) — solo en borradores heredados de campañas: se lee (para
+  // reanudarlos anclados al productor de su sesión) pero ya no se escribe.
   campaignSessionId?: string;
   farmerId?: string;
   // Spec 103 — anclas del flujo por productor.
   farmId?: string;
   farmCropId?: string;
-  stepOrder?: number;
   // Spec 86 — dueño del borrador (userId de quien lo creó).
   ownerUserId?: string;
   answers: Record<string, InstrumentDraftAnswer>;
@@ -36,11 +36,9 @@ export const surveyDraftStore = {
   async createDraft(params: {
     surveyId: string;
     instrumentId: string;
-    campaignSessionId?: string;
     farmerId?: string;
     farmId?: string;
     farmCropId?: string;
-    stepOrder?: number;
     ownerUserId?: string;
   }): Promise<void> {
     const now = new Date();
@@ -50,19 +48,13 @@ export const surveyDraftStore = {
       ownerUserId,
       id: params.surveyId,
       instrumentId: params.instrumentId,
-      campaignSessionId: params.campaignSessionId ?? null,
+      // Spec 104 (etapa C) — ya no hay sesiones de campaña ni pasos.
+      campaignSessionId: null,
       // Only include farmerId when present — omitting it entirely avoids
       // referencing the column on devices where m0001 hasn't applied yet.
       ...(params.farmerId != null ? { farmerId: params.farmerId } : {}),
       ...(params.farmId != null ? { farmId: params.farmId } : {}),
       ...(params.farmCropId != null ? { farmCropId: params.farmCropId } : {}),
-      // `stepOrder` has to survive in the draft until sync: with creation
-      // deferred (phase 2), a draft resumed from the Drafts tab has no
-      // campaign context left in memory, and materializeSurvey() would create
-      // the survey with stepOrder = null. getNextStep() builds completedOrders
-      // from stepOrder alone, so the campaign would re-offer an already
-      // answered step. Found in the field round of 2026-08-18.
-      ...(params.stepOrder != null ? { stepOrder: params.stepOrder } : {}),
       status: 'draft',
       createdAt: now,
       updatedAt: now,
@@ -191,30 +183,10 @@ export const surveyDraftStore = {
       farmerId: survey.farmerId ?? undefined,
       farmId: survey.farmId ?? undefined,
       farmCropId: survey.farmCropId ?? undefined,
-      stepOrder: survey.stepOrder ?? undefined,
       ownerUserId: survey.ownerUserId ?? undefined,
       answers,
       updatedAt: survey.updatedAt,
     };
-  },
-
-  // Spec 91 — pasos ya completados de una sesión de campaña, leídos de
-  // SQLite (fuente de verdad local). Usada para no confiar ciegamente en
-  // getNextStep() del backend cuando el bloque recién terminado todavía no
-  // le llegó: ver planNextStepAfterCompletion().
-  async listCompletedStepsForSession(campaignSessionId: string): Promise<CompletedStepLocal[]> {
-    const rows = await db
-      .select({ stepOrder: surveys.stepOrder, instrumentId: surveys.instrumentId })
-      .from(surveys)
-      .where(
-        and(
-          eq(surveys.campaignSessionId, campaignSessionId),
-          inArray(surveys.status, ['completed', 'synced']),
-        ),
-      )
-      .all();
-
-    return rows.map((r) => ({ stepOrder: r.stepOrder, instrumentId: r.instrumentId }));
   },
 
   /**

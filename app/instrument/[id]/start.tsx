@@ -8,10 +8,9 @@ import {
 } from "react-native";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { SafeAreaView } from "react-native-safe-area-context";
-import { ChartLine, ArrowRight, ChevronLeft } from "lucide-react-native";
+import { ArrowRight, ChevronLeft } from "lucide-react-native";
 import { useCachedInstrumentsStore } from "../../../src/store/useCachedInstrumentsStore";
 import { useInstrumentSurveyStore } from "../../../src/store/useInstrumentSurveyStore";
-import { useCampaignSessionStore } from "../../../src/store/useCampaignSessionStore";
 import { useSyncStatusStore } from "../../../src/store/useSyncStatusStore";
 import { useAuthStore } from "../../../src/store/useAuthStore";
 import { beginSurvey } from "../../../src/lib/beginSurvey";
@@ -28,7 +27,7 @@ export default function InstrumentStartScreen() {
   // que este screen tiene un único camino de inicio (ver `beginSurvey()`).
   const params = useLocalSearchParams();
   const id = Array.isArray(params.id) ? params.id[0] : (params.id as string | undefined);
-  // Spec 103 — contexto del flujo por productor (sin sesión de campaña).
+  // Spec 103 — contexto del flujo por productor.
   const applyContext = useMemo(() => parseApplyContext(params), [params]);
   const router = useRouter();
 
@@ -36,7 +35,6 @@ export default function InstrumentStartScreen() {
     s.instruments.find((i) => i.instrumentId === id)
   );
   const { initializeSurvey } = useInstrumentSurveyStore();
-  const { sessionId: campaignSessionId, currentStep, farmerId } = useCampaignSessionStore();
   const { isOnline } = useSyncStatusStore();
   const { user } = useAuthStore();
   const { colors } = useTheme();
@@ -80,19 +78,12 @@ export default function InstrumentStartScreen() {
       // difiere hasta que exista al menos una respuesta. `beginSurvey()`
       // siempre genera un id local y crea el borrador; el backend recibe la
       // fila real recién al sincronizar.
-      // Spec 103 — con contexto de productor la encuesta no pertenece a ninguna
-      // campaña: se ancla a la unidad. La sesión de campaña en memoria NO se
-      // resetea (auditoría 79): podría haber un orquestador abierto debajo.
-      const sessionForSurvey = applyContext ? undefined : (campaignSessionId ?? undefined);
-      const stepForSurvey = applyContext ? undefined : currentStep?.order;
-
+      // Spec 103 — la encuesta se ancla a la unidad (productor, finca, cultivo).
       const surveyId = await beginSurvey({
         instrumentId: instrument.instrumentId,
-        campaignSessionId: sessionForSurvey,
-        farmerId: applyContext ? applyContext.farmerId : (farmerId ?? undefined),
+        farmerId: applyContext?.farmerId,
         farmId: applyContext?.farmId,
         farmCropId: applyContext?.farmCropId,
-        stepOrder: stepForSurvey,
       });
 
       initializeSurvey({
@@ -100,11 +91,9 @@ export default function InstrumentStartScreen() {
         instrumentId: instrument.instrumentId,
         instrumentName: instrument.name,
         sections: instrument.sections,
-        campaignSessionId: sessionForSurvey,
         farmerId: applyContext?.farmerId,
         farmId: applyContext?.farmId,
         farmCropId: applyContext?.farmCropId,
-        stepOrder: stepForSurvey,
       });
 
       router.push(`/instrument/${id}/question/0`);
@@ -135,25 +124,11 @@ export default function InstrumentStartScreen() {
           <AppText style={styles.headerTitle} numberOfLines={1}>
             Instrumento
           </AppText>
-          {campaignSessionId && currentStep ? (
-            <AppText style={styles.headerSubtitle} numberOfLines={1}>
-              Paso {currentStep.order} de {currentStep.totalSteps}
-            </AppText>
-          ) : null}
         </View>
         <View style={styles.headerSlot} />
       </View>
 
       <ScrollView contentContainerStyle={styles.content}>
-        {campaignSessionId && currentStep ? (
-          <View style={styles.stepBadge}>
-            <ChartLine size={14} color={colors.brandSubtleFg} strokeWidth={2.4} />
-            <Text style={styles.stepText}>
-              PASO {currentStep.order} DE {currentStep.totalSteps}
-            </Text>
-          </View>
-        ) : null}
-
         <Text style={styles.name}>{instrument.name}</Text>
         <Text style={styles.meta}>
           Versión {instrument.version}
@@ -260,26 +235,7 @@ function createStyles(colors: ThemeColors) {
       color: colors.textPrimary,
       textAlign: "center",
     },
-    headerSubtitle: {
-      fontSize: 10.5,
-      fontFamily: Fonts.regular,
-      color: colors.textMuted,
-      marginTop: 2,
-      textAlign: "center",
-    },
     content: { padding: 14, paddingTop: 20, gap: 0 },
-    stepBadge: {
-      flexDirection: "row",
-      alignSelf: "flex-start",
-      alignItems: "center",
-      gap: 7,
-      backgroundColor: colors.brandSubtleBg,
-      borderRadius: 99,
-      paddingHorizontal: 12,
-      paddingVertical: 6,
-      marginBottom: 16,
-    },
-    stepText: { fontSize: 11, fontFamily: Fonts.extraBold, color: colors.brandSubtleFg },
     name: {
       fontSize: 22,
       fontFamily: Fonts.extraBold,

@@ -86,7 +86,7 @@ const SESSION = '33333333-3333-4333-8333-333333333103';
 
 // ═══ Entrada (DM11) ══════════════════════════════════════════════════════════
 
-describe('Entrada — C1/C6: la app abre en «Productores» y «Campañas» sigue', () => {
+describe('Entrada — C1/C6: la app abre en «Productores» (spec 104, etapa C: sin «Campañas»)', () => {
   it('DEFAULT_ENTRY_ROUTE es /productores', () => {
     expect(loadExport<string>(MODULE, 'DEFAULT_ENTRY_ROUTE')).toBe('/productores');
   });
@@ -97,12 +97,12 @@ describe('Entrada — C1/C6: la app abre en «Productores» y «Campañas» sigu
     expect(Index().props.href).toBe('/productores');
   });
 
-  it('«Productores» es la primera pestaña y «Campañas» sigue en la barra', () => {
+  it('«Productores» es la primera pestaña y «Campañas» ya no está en la barra', () => {
     const layout = fs.readFileSync(path.join(APP_DIR, '(tabs)/_layout.tsx'), 'utf8');
     const screens = [...layout.matchAll(/<Tabs\.Screen\s+name="([^"]+)"/g)].map((m) => m[1]);
 
     expect(screens[0]).toBe('productores/index');
-    expect(screens).toContain('campaign/index');
+    expect(screens).not.toContain('campaign/index');
     expect(screens).toEqual(expect.arrayContaining(['drafts/index', 'sync/index', 'requests/index']));
   });
 
@@ -158,11 +158,9 @@ describe('returnPathAfterSurvey — C6: al terminar o salir se vuelve a la ficha
     expect(back({ farmerId: LOCAL_FARMER, campaignSessionId: null })).toBe(`/productores/${LOCAL_FARMER}`);
   });
 
-  it('una encuesta de campaña sigue volviendo a su orquestador', () => {
+  it('spec 104 (etapa C): ya no existe el regreso al orquestador de campañas; se vuelve a la ficha', () => {
     const back = loadExport<(i: Record<string, string | null | undefined>) => string>(MODULE, 'returnPathAfterSurvey');
-    expect(back({ campaignId: 'c1', campaignSessionId: SESSION, farmerId: FARMER })).toBe(
-      `/campaign/c1/session/${SESSION}/orchestrator`,
-    );
+    expect(back({ campaignId: 'c1', campaignSessionId: SESSION, farmerId: FARMER })).toBe(`/productores/${FARMER}`);
   });
 
   it('sin contexto vuelve a la entrada por defecto', () => {
