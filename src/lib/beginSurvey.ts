@@ -13,17 +13,15 @@ import { isAnchorComplete } from './surveyAnchor';
  */
 export interface BeginSurveyParams {
   instrumentId: string;
-  campaignSessionId?: string;
   farmerId?: string;
-  // Spec 103 — anclas del flujo por productor (sin sesión de campaña).
+  // Spec 103 — anclas del flujo por productor.
   farmId?: string;
   farmCropId?: string;
-  stepOrder?: number;
 }
 
 // Guarda de idempotencia contra el doble disparo dentro del mismo tick
 // (ej. doble toque en «Comenzar»): dos llamadas concurrentes para la misma
-// combinación sesión + instrumento + stepOrder comparten la misma promesa en
+// combinación instrumento + unidad (productor, finca, cultivo) comparten la misma promesa en
 // vuelo y devuelven el mismo surveyId, creando un solo borrador. La entrada
 // se libera al resolver, así que un reingreso *no concurrente* (segundos o
 // minutos después) vuelve a pasar por esta función normalmente — eso es
@@ -31,11 +29,9 @@ export interface BeginSurveyParams {
 const pendingBegins = new Map<string, Promise<string>>();
 
 function keyFor(params: BeginSurveyParams): string {
-  // Spec 103 — sin sesión la unidad (productor, finca, cultivo) distingue los
-  // inicios: dos productores distintos no comparten promesa en vuelo.
-  return `${params.campaignSessionId ?? 'no-session'}:${params.instrumentId}:${
-    params.stepOrder ?? 'no-step'
-  }:${params.farmerId ?? '-'}:${params.farmId ?? '-'}:${params.farmCropId ?? '-'}`;
+  // Spec 103 — la unidad (productor, finca, cultivo) distingue los inicios: dos
+  // productores distintos no comparten promesa en vuelo.
+  return `${params.instrumentId}:${params.farmerId ?? '-'}:${params.farmId ?? '-'}:${params.farmCropId ?? '-'}`;
 }
 
 export function beginSurvey(params: BeginSurveyParams): Promise<string> {
@@ -51,11 +47,9 @@ export function beginSurvey(params: BeginSurveyParams): Promise<string> {
     await surveyDraftStore.createDraft({
       surveyId,
       instrumentId: params.instrumentId,
-      campaignSessionId: params.campaignSessionId,
       farmerId: params.farmerId,
       farmId: params.farmId,
       farmCropId: params.farmCropId,
-      stepOrder: params.stepOrder,
     });
     return surveyId;
   })();

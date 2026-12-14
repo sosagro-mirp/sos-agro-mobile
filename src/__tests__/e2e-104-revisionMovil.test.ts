@@ -4,9 +4,6 @@
  *  M2: la superposición de cobertura cuenta también las encuestas de sesiones heredadas.
  */
 jest.mock('../lib/sentry', () => ({ captureError: jest.fn() }));
-jest.mock('../storage/campaignCache', () => ({
-  campaignCacheStorage: { clear: jest.fn(), save: jest.fn(), list: jest.fn().mockResolvedValue([]) },
-}));
 jest.mock('../storage/instrumentCache', () => ({
   instrumentCacheStorage: {
     clear: jest.fn(),

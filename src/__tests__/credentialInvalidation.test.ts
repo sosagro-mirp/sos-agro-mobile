@@ -41,9 +41,6 @@ jest.mock('../api/auth', () => ({ login: jest.fn(), me: jest.fn() }));
 jest.mock('../sync/SyncQueueService', () => ({
   SyncQueueService: { processAll: jest.fn().mockResolvedValue(undefined) },
 }));
-jest.mock('../store/useCampaignSessionStore', () => ({
-  useCampaignSessionStore: { getState: () => ({ reset: jest.fn() }) },
-}));
 jest.mock('../store/useInstrumentSurveyStore', () => ({
   useInstrumentSurveyStore: { getState: () => ({ reset: jest.fn() }) },
 }));

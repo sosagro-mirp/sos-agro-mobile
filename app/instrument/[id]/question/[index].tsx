@@ -20,9 +20,9 @@ export default function QuestionRoute() {
       // so completed.tsx's reset() (which clears instrumentId) re-ran this
       // guard on every stale, unfocused question screen at once — each one
       // raced to router.replace("/(tabs)/productores") and hijacked the
-      // navigation queue ahead of the real advanceWithinCampaign() push,
-      // sending the user to the campaigns tab instead of the next
-      // instrument. useFocusEffect only invokes the callback while this
+      // navigation queue ahead of the real navigation that followed (spec 23;
+      // back then, the campaign orchestrator's push to the next instrument).
+      // useFocusEffect only invokes the callback while this
       // screen is actually focused, so a reset() while unfocused is a no-op
       // here — the guard still catches the real case (returning via native
       // "Atrás" to a stale, now-focused screen).

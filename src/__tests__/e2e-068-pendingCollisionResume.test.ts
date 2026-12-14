@@ -128,26 +128,6 @@ describe('resolveResumeSessionId', () => {
   });
 });
 
-describe('handleCorrectDocument — sin dependencia de red (TC-068-07)', () => {
-  // Guarda de regresión estática: el orquestador es una pantalla y no se monta
-  // en Jest. Lo que rompía TC-068-07 era que este handler pedía el instrumento
-  // por HTTP (`fetchInstrumentByCode`, sin caché) y sin conexión fallaba con
-  // "Sin conexión". Debe leer el id del borrador local y el instrumento de la caché.
-  it('no llama a fetchInstrumentByCode dentro del handler de corrección', () => {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const fs = require('fs') as typeof import('fs');
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const path = require('path') as typeof import('path');
-    const src = fs.readFileSync(
-      path.join(__dirname, '../../app/campaign/[id]/session/[sessionId]/orchestrator.tsx'),
-      'utf8',
-    );
-    const start = src.indexOf('const handleCorrectDocument = useCallback');
-    const end = src.indexOf('const resolveDocumentCollision', start);
-    expect(start).toBeGreaterThan(-1);
-    expect(end).toBeGreaterThan(start);
-    const body = src.slice(start, end);
-    expect(body).not.toContain('fetchInstrumentByCode(');
-    expect(body).toContain('draft.instrumentId');
-  });
-});
+// Spec 104 (etapa C) — el bloque «handleCorrectDocument — sin dependencia de red
+// (TC-068-07)» era una guarda estática sobre el orquestador de campañas, que se
+// eliminó con la etapa C; ya no hay código que vigilar.

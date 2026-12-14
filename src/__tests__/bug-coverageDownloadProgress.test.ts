@@ -5,9 +5,6 @@
 import { useCachedCampaignsStore } from '../store/useCachedCampaignsStore';
 
 jest.mock('../lib/sentry', () => ({ captureError: jest.fn() }));
-jest.mock('../storage/campaignCache', () => ({
-  campaignCacheStorage: { clear: jest.fn(), save: jest.fn(), list: jest.fn().mockResolvedValue([]) },
-}));
 jest.mock('../storage/instrumentCache', () => ({
   instrumentCacheStorage: {
     clear: jest.fn(),
@@ -26,7 +23,6 @@ jest.mock('../storage/coverageCache', () => ({
 jest.mock('../storage/surveyDraftStore', () => ({
   surveyDraftStore: { listUnsyncedInstrumentIds: jest.fn().mockResolvedValue([]) },
 }));
-jest.mock('../api/campaigns', () => ({ fetchActiveCampaigns: jest.fn(), fetchCampaignRender: jest.fn() }));
 jest.mock('../api/instruments', () => ({
   fetchInstrumentRender: jest.fn(async (id: string) => ({ instrumentId: id })),
   fetchInstrumentByCode: jest.fn().mockRejectedValue(new Error('not configured')),

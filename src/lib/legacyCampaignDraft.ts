@@ -1,6 +1,12 @@
-// Spec 104 (etapa A, DH8-4) — los borradores de campaña iniciados antes del retiro
-// se dejan terminar. Si la sesión tiene productor, se reanudan por el flujo
-// anclado (ficha del productor); si no, por el orquestador heredado (hasta la etapa C).
+// Spec 104 (DH8-4) — los borradores de campaña iniciados antes del retiro se
+// dejan terminar. Etapa C: ya no existe el orquestador de campañas, así que
+// todo borrador heredado se reanuda por el flujo por productor:
+//   - con productor (del borrador o de su sesión) → anclado a él, y al terminar
+//     vuelve a su ficha;
+//   - sin productor → `unanchored`: se reanuda como cualquier borrador sin
+//     contexto (un Registro, en modo registro; el resto, sin ancla) y al
+//     sincronizar se envía sin sesión.
+// La sesión nunca se envía al backend (400 desde la etapa C).
 import { isAnchorComplete, type ApplyContext } from './surveyAnchor';
 
 export type LegacyDraftResume =
@@ -9,11 +15,9 @@ export type LegacyDraftResume =
       instrumentId: string;
       surveyId: string;
       context: ApplyContext;
-      /** Se conserva: la ingesta heredada sigue recibiéndolo hasta la etapa C. */
-      campaignSessionId: string;
       returnTo: string;
     }
-  | { kind: 'orchestrator'; campaignSessionId: string };
+  | { kind: 'unanchored' };
 
 export function resolveLegacyDraftResume(
   draft: {
@@ -28,7 +32,7 @@ export function resolveLegacyDraftResume(
 ): LegacyDraftResume | null {
   if (!draft.campaignSessionId) return null;
   const farmerId = draft.farmerId || session?.farmerId;
-  if (!farmerId) return { kind: 'orchestrator', campaignSessionId: draft.campaignSessionId };
+  if (!farmerId) return { kind: 'unanchored' };
 
   const context: ApplyContext = { farmerId };
   if (draft.farmId && isAnchorComplete({ farmId: draft.farmId, farmCropId: draft.farmCropId })) {
@@ -40,7 +44,6 @@ export function resolveLegacyDraftResume(
     instrumentId: draft.instrumentId,
     surveyId: draft.surveyId,
     context,
-    campaignSessionId: draft.campaignSessionId,
     returnTo: `/productores/${farmerId}`,
   };
 }

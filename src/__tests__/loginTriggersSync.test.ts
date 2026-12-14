@@ -38,9 +38,6 @@ const mockProcessAll = jest.fn();
 jest.mock('../sync/SyncQueueService', () => ({
   SyncQueueService: { processAll: (...args: unknown[]) => mockProcessAll(...args) },
 }));
-jest.mock('../store/useCampaignSessionStore', () => ({
-  useCampaignSessionStore: { getState: () => ({ reset: jest.fn() }) },
-}));
 jest.mock('../store/useInstrumentSurveyStore', () => ({
   useInstrumentSurveyStore: { getState: () => ({ reset: jest.fn() }) },
 }));

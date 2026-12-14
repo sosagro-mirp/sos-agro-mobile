@@ -61,9 +61,6 @@ import * as path from 'path';
 // ─── Mocks de módulos existentes (hoisted) ───────────────────────────────────
 
 jest.mock('../lib/sentry', () => ({ captureError: jest.fn() }));
-jest.mock('../storage/campaignCache', () => ({
-  campaignCacheStorage: { clear: jest.fn(), save: jest.fn(), list: jest.fn().mockResolvedValue([]) },
-}));
 jest.mock('../storage/instrumentCache', () => ({
   instrumentCacheStorage: {
     clear: jest.fn(),
@@ -76,7 +73,6 @@ jest.mock('../storage/farmerCache', () => ({
   farmerCacheStorage: { upsert: jest.fn(), recordConsent: jest.fn().mockResolvedValue(1), get: jest.fn().mockResolvedValue(null) },
 }));
 jest.mock('../storage/consentDocumentCache', () => ({ consentDocumentCacheStorage: { save: jest.fn() } }));
-jest.mock('../api/campaigns', () => ({ fetchActiveCampaigns: jest.fn(), fetchCampaignRender: jest.fn() }));
 jest.mock('../api/instruments', () => ({
   fetchInstrumentRender: jest.fn(),
   fetchInstrumentByCode: jest.fn().mockRejectedValue(new Error('not configured')),
@@ -115,10 +111,8 @@ jest.doMock('../storage/coverageCache', () => coverageCacheMock, { virtual: !mod
 
 // ─── SUT e imports ───────────────────────────────────────────────────────────
 
-import { campaignCacheStorage } from '../storage/campaignCache';
 import { instrumentCacheStorage } from '../storage/instrumentCache';
 import { farmerCacheStorage } from '../storage/farmerCache';
-import { fetchActiveCampaigns, fetchCampaignRender } from '../api/campaigns';
 import { fetchInstrumentRender } from '../api/instruments';
 import { fetchActiveConsentDocument } from '../api/consents';
 import { listAllFarmers } from '../api/farmers';
@@ -139,12 +133,6 @@ const mockFetchSnapshot = coverageApiMock.fetchCoverageSnapshot;
 const mockReplaceAll = coverageCacheMock.coverageCacheStorage.replaceAll;
 
 // ─── Fixtures ────────────────────────────────────────────────────────────────
-
-const campaign = {
-  campaignId: 'c1',
-  name: 'Campaña',
-  steps: [{ instrument: { instrumentId: 'i-camp' } }, { instrument: { instrumentId: 'i-shared' } }],
-};
 
 const COMPUTED_AT = '2026-11-08T15:00:00.000Z';
 
@@ -175,8 +163,6 @@ const snapshot = {
 const ACTIVE_DOC = { consentDocumentId: 'doc-1', version: '1.1' };
 
 function givenHappyDownload() {
-  (fetchActiveCampaigns as jest.Mock).mockResolvedValue([{ campaignId: 'c1', name: 'Campaña' }]);
-  (fetchCampaignRender as jest.Mock).mockResolvedValue(campaign);
   (fetchInstrumentRender as jest.Mock).mockImplementation(async (id: string) => ({ instrumentId: id }));
   (fetchActiveConsentDocument as jest.Mock).mockResolvedValue(ACTIVE_DOC);
   mockFetchSnapshot.mockResolvedValue(snapshot);
@@ -188,7 +174,7 @@ const downloadedInstrumentIds = () =>
 beforeEach(() => {
   jest.clearAllMocks();
   (listAllFarmers as jest.Mock).mockResolvedValue([]);
-  useCachedCampaignsStore.setState({ campaigns: [campaign as never], error: null });
+  useCachedCampaignsStore.setState({ error: null });
 });
 
 // ═══ API ═════════════════════════════════════════════════════════════════════
@@ -257,16 +243,12 @@ describe('refresh() — C1: foto de cobertura e instrumentos por unión (DM2, DM
     expect(state().snapshotComputedAt).toBe(COMPUTED_AT);
   });
 
-  it('las campañas ya no se descargan y la caché de campañas queda intacta (spec 104, etapa A)', async () => {
+  it('las campañas ya no se descargan (spec 104; etapa C: el store ya no tiene campañas)', async () => {
     givenHappyDownload();
 
     await state().refresh();
 
-    expect(fetchActiveCampaigns).not.toHaveBeenCalled();
-    expect(fetchCampaignRender).not.toHaveBeenCalled();
-    expect(campaignCacheStorage.save).not.toHaveBeenCalled();
-    expect(campaignCacheStorage.clear).not.toHaveBeenCalled();
-    expect(state().campaigns).toHaveLength(1);
+    expect(state()).not.toHaveProperty('campaigns');
   });
 });
 
@@ -312,12 +294,10 @@ describe('refresh() — C11: quien consintió en otro dispositivo figura vigente
 describe('refresh() — C13: reemplazo atómico', () => {
   const expectNothingReplaced = () => {
     expect(mockReplaceAll).not.toHaveBeenCalled();
-    expect(campaignCacheStorage.clear).not.toHaveBeenCalled();
     expect(instrumentCacheStorage.clear).not.toHaveBeenCalled();
-    expect(state().campaigns).toHaveLength(1);
   };
 
-  it('si falla la foto, conserva foto, instrumentos y campañas', async () => {
+  it('si falla la foto, conserva foto e instrumentos', async () => {
     givenHappyDownload();
     mockFetchSnapshot.mockRejectedValue(new Error('Network request failed'));
 
@@ -351,7 +331,7 @@ describe('refresh() — C13: reemplazo atómico', () => {
 // ═══ DM4 — refresco de la foto tras un sync exitoso ══════════════════════════
 
 describe('refreshCoverageSnapshot() — DM4: solo la foto', () => {
-  it('reemplaza la foto sin tocar la caché de campañas', async () => {
+  it('reemplaza solo la foto', async () => {
     givenHappyDownload();
     const fn = state().refreshCoverageSnapshot;
     expect(typeof fn).toBe('function');
@@ -360,8 +340,6 @@ describe('refreshCoverageSnapshot() — DM4: solo la foto', () => {
 
     expect(mockFetchSnapshot).toHaveBeenCalledTimes(1);
     expect(mockReplaceAll).toHaveBeenCalledTimes(1);
-    expect(fetchActiveCampaigns).not.toHaveBeenCalled();
-    expect(campaignCacheStorage.clear).not.toHaveBeenCalled();
   });
 
   it('ante un fallo conserva la foto anterior', async () => {

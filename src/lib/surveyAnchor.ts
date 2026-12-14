@@ -72,6 +72,9 @@ export function parseApplyContext(
   return ctx;
 }
 
+// Spec 104 (etapa C) — un borrador heredado de campaña (con `campaignSessionId`)
+// no tiene contexto propio: lo resuelve `legacyCampaignDraft.ts` con el
+// productor de su sesión.
 export function applyContextFromDraft(draft: {
   campaignSessionId?: string;
   farmerId?: string;
@@ -85,14 +88,7 @@ export function applyContextFromDraft(draft: {
   return ctx;
 }
 
-export function returnPathAfterSurvey(input: {
-  campaignId?: string | null;
-  campaignSessionId?: string | null;
-  farmerId?: string | null;
-}): string {
-  if (input.campaignId && input.campaignSessionId) {
-    return `/campaign/${input.campaignId}/session/${input.campaignSessionId}/orchestrator`;
-  }
+export function returnPathAfterSurvey(input: { farmerId?: string | null }): string {
   if (input.farmerId) return `/productores/${input.farmerId}`;
   return DEFAULT_ENTRY_ROUTE;
 }

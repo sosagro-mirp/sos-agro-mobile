@@ -88,12 +88,10 @@ jest.mock('../api/farmPlots', () => ({ createFarmPlot: jest.fn() }));
 jest.mock('../storage/instrumentCache', () => ({ instrumentCacheStorage: { get: jest.fn() } }));
 jest.mock('../api/responses', () => ({ submitResponsesBatch: jest.fn() }));
 jest.mock('../api/surveys', () => ({ markSurveyAsSynced: jest.fn(), createSurvey: jest.fn(), skipStepApi: jest.fn(), getSurveyExtraction: jest.fn() }));
-jest.mock('../api/campaignSessions', () => ({ markSessionAsSynced: jest.fn(), createCampaignSession: jest.fn() }));
 jest.mock('../api/farmers', () => {
   const actual = jest.requireActual('../api/farmers');
   return { extractFarmer: jest.fn(), extractCrops: jest.fn(), DocumentIdCollisionError: actual.DocumentIdCollisionError };
 });
-jest.mock('../storage/sessionCropsStorage', () => ({ sessionCropsStorage: { save: jest.fn(), get: jest.fn().mockResolvedValue([]) } }));
 jest.mock('../store/useSyncStatusStore', () => ({ useSyncStatusStore: { getState: jest.fn() } }));
 jest.mock('../lib/flattenSections', () => ({ flattenSections: jest.fn() }));
 jest.mock('../lib/buildResponsesPayload', () => ({ buildResponsesPayload: jest.fn() }));
@@ -119,7 +117,6 @@ jest.mock('../store/useChangeRequestStore', () => ({
   useChangeRequestStore: { getState: jest.fn().mockReturnValue({ loadAll: jest.fn().mockResolvedValue(undefined), setHasNewResolved: jest.fn() }) },
 }));
 jest.mock('../store/useAuthStore', () => ({ useAuthStore: { getState: jest.fn().mockReturnValue({ token: 'test-token' }) } }));
-jest.mock('../store/useCampaignSessionStore', () => ({ useCampaignSessionStore: { getState: jest.fn() } }));
 jest.mock('../lib/sentry', () => ({ captureError: jest.fn() }));
 jest.mock('../sync/MediaUploadService', () => ({ MediaUploadService: { processPendingForSurvey: jest.fn().mockResolvedValue({}) } }));
 jest.mock('../store/useCachedCampaignsStore', () => {
@@ -135,7 +132,6 @@ import { surveyDraftStore } from '../storage/surveyDraftStore';
 import { consentRecordStore } from '../storage/consentRecordStore';
 import { submitConsent } from '../api/consents';
 import { useSyncStatusStore } from '../store/useSyncStatusStore';
-import { useCampaignSessionStore } from '../store/useCampaignSessionStore';
 import { useCachedCampaignsStore } from '../store/useCachedCampaignsStore';
 import { pendingSessionStorage } from '../storage/pendingSessions';
 import { shouldRefreshCoverageAfterRun } from '../lib/shouldRefreshCoverageAfterRun';
@@ -198,13 +194,6 @@ beforeEach(() => {
     setSyncingId: jest.fn(),
     markSyncCompleted: jest.fn(),
     refreshPendingCount: jest.fn().mockResolvedValue(undefined),
-  });
-  (useCampaignSessionStore.getState as jest.Mock).mockReturnValue({
-    localSessionId: null,
-    localFarmerId: null,
-    injectionPhase: 'none',
-    resolveSession: jest.fn(),
-    resolveFarmer: jest.fn(),
   });
   (syncQueueStorage.dequeueNextPending as jest.Mock).mockResolvedValue(null);
   (syncQueueStorage.markInFlight as jest.Mock).mockResolvedValue(undefined);

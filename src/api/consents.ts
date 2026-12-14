@@ -22,9 +22,9 @@ export interface ConsentVigency {
   acceptedVersion: string | null;
 }
 
-// Spec 103 — exactamente un ancla: sesión de campaña, productor o encuesta.
+// Spec 103 — exactamente un ancla: productor o encuesta. Spec 104 (etapa C): el
+// ancla `sessionId` (sesión de campaña) se retiró; el backend responde 400 si llega.
 export interface CreateConsentPayload {
-  sessionId?: string;
   farmerId?: string;
   surveyId?: string;
   consentDocumentId: string;

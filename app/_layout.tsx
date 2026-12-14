@@ -17,7 +17,6 @@ import { runMigrations } from "../src/storage/db/db";
 import { syncQueueStorage } from "../src/storage/syncQueue";
 import { surveyDraftStore } from "../src/storage/surveyDraftStore";
 import { runOwnershipBackfill } from "../src/storage/ownershipBackfill";
-import { pendingSessionStorage } from "../src/storage/pendingSessions";
 import { NetworkMonitor } from "../src/sync/NetworkMonitor";
 import { BackgroundSync } from "../src/sync/BackgroundSync";
 import { initSentry, captureError } from "../src/lib/sentry";
@@ -110,9 +109,6 @@ function AppStack() {
       <Stack.Screen name="index" />
       <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
       <Stack.Screen name="account" />
-      <Stack.Screen name="campaign/[id]/pre-survey" />
-      <Stack.Screen name="campaign/[id]/session/[sessionId]/orchestrator" />
-      <Stack.Screen name="campaign/[id]/session/[sessionId]/completed" />
       <Stack.Screen name="instrument/[id]/download" />
       <Stack.Screen name="instrument/[id]/start" />
       <Stack.Screen
@@ -230,15 +226,6 @@ export default function RootLayout() {
     syncQueueStorage.resetInFlightToRetry().catch((err) =>
       logger.error('[App] resetInFlightToRetry failed', err),
     );
-
-    // Log how many offline sessions are pending resolution.
-    pendingSessionStorage.listPending()
-      .then((pending) => {
-        if (pending.length > 0) {
-          logger.info(`[App] ${pending.length} offline session(s) pending sync`);
-        }
-      })
-      .catch((err) => logger.error('[App] listPending failed', err));
 
     // Purge synced surveys older than 30 days to keep local DB lean.
     surveyDraftStore.purgeSyncedSurveys()

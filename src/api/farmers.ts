@@ -1,6 +1,6 @@
 import { httpClient, ServerError, type RequestOptions } from './httpClient';
 import { endpoints } from './endpoints';
-import type { CropSummary, FarmerSearchResult, ExtractFarmerResult, ExtractCropsResult } from '../types';
+import type { CropSummary, FarmerSearchResult, ExtractFarmerResult } from '../types';
 
 // Spec 68 — el documentId digitado en S1a ya pertenece a otro agricultor con
 // un nombre que no corresponde (ver `farmers/name-matching.ts` en backend/).
@@ -91,6 +91,3 @@ export const extractFarmer = async (
     throw err;
   }
 };
-
-export const extractCrops = (surveyId: string, opts?: RequestOptions): Promise<ExtractCropsResult> =>
-  httpClient.post(endpoints.surveyExtractCrops(surveyId), {}, ...(opts ? [opts] : []));

@@ -15,7 +15,6 @@ import {
 import { authEvents } from "../lib/authEvents";
 import { isTokenExpired } from "../lib/jwt";
 import { useSyncStatusStore } from "./useSyncStatusStore";
-import { useCampaignSessionStore } from "./useCampaignSessionStore";
 import { useInstrumentSurveyStore } from "./useInstrumentSurveyStore";
 import { useDraftCountStore } from "./useDraftCountStore";
 import { SyncQueueService } from "../sync/SyncQueueService";
@@ -139,7 +138,6 @@ async function clearActiveSession(): Promise<void> {
   useDraftCountStore.setState({ count: 0, othersCount: 0 });
   await secureStorage.clearActiveUserId();
   await userStorage.deleteUser();
-  useCampaignSessionStore.getState().reset();
   useInstrumentSurveyStore.getState().reset();
 }
 

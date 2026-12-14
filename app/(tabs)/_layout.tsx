@@ -2,7 +2,6 @@ import { Tabs, useRouter } from "expo-router";
 import {
   ClipboardCheck,
   Clock,
-  Map,
   Users,
   FileText,
   MessageSquare,
@@ -160,7 +159,6 @@ const tabButtonStyles = StyleSheet.create({
 // común (ver `resolveTabLabelFontSize`).
 const TAB_LABELS = {
   productores: "Productores",
-  campaign: "Campañas",
   drafts: "Borradores",
   // «Sincronizar» y no «Sincronización»: con 14 caracteres obligaba a bajar las
   // cinco etiquetas a ~7 px en teléfonos de 360 dp (decisión del usuario, 2026-10-01).
@@ -227,18 +225,6 @@ export default function TabsLayout() {
             title: TAB_LABELS.productores,
             tabBarLabel: renderTabLabel(TAB_LABELS.productores, styles.tabLabel, labelFontSize),
             tabBarIcon: ({ color, size }) => <Users size={size} color={color} />,
-          }}
-        />
-        <Tabs.Screen
-          name="campaign/index"
-          options={{
-            // Spec 104 (etapa A): las campañas se retiraron; la pestaña queda oculta.
-            href: null,
-            title: TAB_LABELS.campaign,
-            tabBarLabel: renderTabLabel(TAB_LABELS.campaign, styles.tabLabel, labelFontSize),
-            tabBarIcon: ({ color, size }) => (
-              <Map size={size} color={color} />
-            ),
           }}
         />
         <Tabs.Screen
