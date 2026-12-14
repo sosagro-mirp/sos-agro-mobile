@@ -32,7 +32,7 @@ Es la herramienta principal para trabajo en campo. La aplicación web es complem
 **Ecosistema:**
 ```
 01-SOSAgro/
-├── backend/    # API REST — NestJS (fuente de instrumentos, campañas, auth)
+├── backend/    # API REST — NestJS (fuente de instrumentos, productores, cobertura, auth)
 ├── frontend/   # Admin + Encuestador web — Next.js
 └── mobile/     # Esta app — React Native + Expo (offline-first)
 ```
@@ -135,15 +135,18 @@ Módulos de API (`src/api/`):
 | Archivo | Endpoints que consume |
 |---------|----------------------|
 | `auth.ts` | `POST /api/auth/login`, `GET /api/auth/me` |
-| `campaigns.ts` | `GET /api/campaigns`, `GET /api/campaigns/:id/render` |
-| `campaignSessions.ts` | `POST /api/campaign-sessions`, `GET /api/campaign-sessions/:id/last-farmer` |
-| `instruments.ts` | `GET /api/instruments/:id`, `GET /api/instruments?code=S1` |
-| `surveys.ts` | `POST /api/surveys`, `PATCH /api/surveys/:id` |
+| `instruments.ts` | `GET /api/instruments/:id/render`, `GET /api/instruments/by-code/:code` |
+| `surveys.ts` | `POST /api/surveys` (sin `campaignSessionId` ni `stepOrder`), `PATCH /api/surveys/:id/sync`, `GET /api/surveys/:id/extraction`, `GET /api/surveys/mine` |
 | `responses.ts` | `POST /api/responses/batch` |
-| `farmers.ts` | `GET /api/farmers?search=`, `POST /api/farmers/extract`, `POST /api/farmers/extract-crops` |
+| `farmers.ts` | `GET /api/farmers`, `GET /api/farmers/search?q=`, `POST /api/surveys/:id/extract-farmer` |
 | `coverage.ts` | `GET /api/coverage/farmers/snapshot` (foto de cobertura de todos los productores, spec 103) |
-| `consents.ts` | `POST /api/consents` con exactamente un ancla: `sessionId`, `farmerId` o `surveyId` (spec 103) |
+| `consents.ts` | `POST /api/consents` con exactamente un ancla: `farmerId` o `surveyId` (spec 103) |
 | `endpoints.ts` | Definiciones centralizadas de todas las rutas |
+
+> **Spec 104 (etapa C, 2026-12-14):** se retiraron `campaigns.ts`, `campaignSessions.ts` y las
+> rutas de campañas, sesiones de campaña, `check-duplicate`, `overwrite`, `skip-step` y
+> `extract-crops`. El backend responde 400 si llega `campaignSessionId` a `POST /surveys` o
+> `sessionId` a `POST /consents`; la app nunca los envía.
 
 **Manejo de errores:**
 - 5xx → reintentable dentro de `httpClient` (backoff exponencial, máx 3 intentos por request).
@@ -164,24 +167,21 @@ mobile/
 ├── app/                          # Rutas Expo Router (file-based)
 │   ├── _layout.tsx               # Root: auth check + inicialización DB
 │   ├── login.tsx
-│   ├── (tabs)/                   # Tab navigator con 6 pestañas (entrada: Productores, spec 103)
+│   ├── (tabs)/                   # Tab navigator (entrada: Productores, spec 103)
 │   │   ├── productores/index.tsx # Lista offline de productores (búsqueda y filtros) — spec 103
-│   │   ├── campaign/index.tsx    # Lista de campañas activas
 │   │   ├── drafts/index.tsx      # Encuestas guardadas sin enviar
 │   │   ├── sync/index.tsx        # Estado de cola de sincronización
+│   │   ├── completed/index.tsx   # Encuestas realizadas (spec 92)
+│   │   ├── plots/index.tsx       # Lotes (oculta, href: null)
 │   │   └── requests/index.tsx    # Solicitudes de cambio
 │   ├── productores/              # Flujo por productor (spec 103): [farmerId].tsx (ficha) y nuevo.tsx (alta offline)
-│   └── campaign/[id]/
-│       ├── pre-survey.tsx        # Identificación del agricultor (S1/S2 flow)
-│       └── session/[sessionId]/
-│           ├── orchestrator.tsx  # Flujo pregunta por pregunta
-│           └── completed.tsx     # Confirmación de encuesta enviada
+│   └── instrument/[id]/          # start → question/[index] → review → completed
 │
 └── src/
     ├── api/                      # Clientes HTTP por dominio (ver tabla arriba)
     │
     ├── components/               # Componentes React Native reutilizables
-    │   ├── campaign/             # CampaignCard, CampaignProgress, DuplicateAlertModal, PreSurveyForm
+    │   ├── consents/             # ConsentForm (alta de productor y ficha)
     │   ├── common/               # PrimaryButton, SecondaryButton, Screen (safe-area wrapper),
     │   │                          # ThemeToggle (spec 63)
     │   ├── drafts/               # DraftListItem
@@ -201,31 +201,34 @@ mobile/
     │   ├── flattenSections.ts        # Aplana sections → array lineal de preguntas
     │   ├── isQuestionVisible.ts      # Evalúa condiciones de visibilidad
     │   ├── isAnswerComplete.ts       # Valida que una respuesta está completa
-    │   ├── getNextStepOffline.ts     # Navegación local sin llamada al servidor
+    │   ├── surveyAnchor.ts           # Ancla productor/finca/cultivo y regreso a la ficha (spec 103)
+    │   ├── legacyCampaignDraft.ts    # Reanudar borradores de campaña heredados (spec 104, DH8-4)
     │   └── logger.ts                 # Logging estructurado con timestamp
     │
     ├── storage/                  # Persistencia local (SQLite via Drizzle)
     │   ├── db/
-    │   │   ├── schema.ts         # Tablas: surveys, responses, syncQueue, instrumentCache, campaignCache
+    │   │   ├── schema.ts         # Tablas: surveys, responses, syncQueue, instrumentCache, coverage…
+    │   │   │                      # (campaign_cache, pending_sessions y session_crops quedan sin uso, spec 104 DH8-10)
     │   │   ├── db.ts             # Inicialización Drizzle + runner de migraciones
     │   │   └── migrations/       # Archivos SQL + index.ts
     │   ├── surveyDraftStore.ts   # CRUD encuestas en SQLite (draft → completed → synced)
     │   ├── syncQueue.ts          # Cola FIFO: enqueue, dequeue, retry management
     │   ├── instrumentCache.ts    # Cache de definiciones de instrumentos
-    │   ├── campaignCache.ts      # Cache de campañas renderizadas
+    │   ├── coverageCache.ts      # Foto de cobertura de productores (spec 103)
+    │   ├── pendingSessions.ts    # Solo lectura de sesiones de campaña heredadas (spec 104)
     │   ├── secureStorage.ts      # Token cifrado (expo-secure-store)
-    │   ├── themeStorage.ts       # Preferencia de tema (expo-secure-store) — spec 63
-    │   └── duplicateDetection.ts # Detecta encuestas duplicadas por agricultor + timestamp
+    │   └── themeStorage.ts       # Preferencia de tema (expo-secure-store) — spec 63
     │
     ├── store/                    # Zustand stores (estado en memoria)
     │   ├── useAuthStore.ts           # Auth: token, user, login, logout, session restoration
-    │   ├── useCachedCampaignsStore.ts # Campañas + descarga en 3 fases
-    │   ├── useCampaignSessionStore.ts # Sesión activa: campaignId, farmerId, fase S1/S2, progreso
-    │   ├── useInstrumentSurveyStore.ts # Encuesta activa: index, respuestas, debounced saves (250ms)
+    │   ├── useCachedCampaignsStore.ts # «Actualizar»: foto de cobertura, instrumentos, productores
+    │   │                              # (el nombre se conserva; ya no guarda campañas, spec 104)
+    │   ├── useInstrumentSurveyStore.ts # Encuesta activa: contexto del productor, respuestas, debounced saves (250ms)
     │   └── useSyncStatusStore.ts      # Estado sync: online/offline, pendientes en cola
     │
     └── sync/                     # Motor de sincronización
         ├── SyncQueueService.ts   # Procesador FIFO con backoff exponencial
+        ├── legacyCampaignIngest.ts # Datos heredados de campañas en la cola (spec 104, etapa C)
         ├── NetworkMonitor.ts     # Escucha reconexión → dispara sync inmediato
         └── BackgroundSync.ts     # Tarea programada cada 15 min (expo-background-task)
 ```
@@ -278,45 +281,54 @@ Reintentos: backoff exponencial, máx 5 intentos. Errores 4xx → `failed_valida
 Al relanzar la app, `_layout.tsx` restaura la sesión (`restoreSession()` lee la sesión activa de
 SecureStore; `GET /api/auth/me` es solo un refresco en segundo plano).
 
-### 2. Descarga de campaña
-Usuario selecciona campaña → descarga en 3 fases:
-1. Campaña renderizada (`GET /api/campaigns/:id/render`)
-2. Instrumento principal
-3. Instrumentos S1/S2 (pre-encuesta de identificación)
+### 2. Descarga («Actualizar» en Productores)
+`useCachedCampaignsStore.refresh()` descarga a memoria y reemplaza la caché solo al final:
+1. Foto de cobertura (`GET /api/coverage/farmers/snapshot`).
+2. Instrumentos de las columnas de la foto (unión de `memberIds`) más S_REG/S1/S2.
+3. Documento de consentimiento vigente y todos los productores (búsqueda sin conexión).
 
-Todo guardado en `instrumentCache` / `campaignCache` (SQLite).
+Todo guardado en `coverage_snapshot`, `farmer_coverage_cache`, `instrumentCache` y `farmerCache`
+(SQLite). Spec 104: ya no hay descarga de campañas.
 
-### 3. Pre-encuesta (identificación del agricultor)
-
-`pre-survey.tsx` ofrece tres opciones:
-- **A:** Buscar agricultor existente (`GET /api/farmers?search=`)
-- **B:** Nuevo agricultor → flujo instrumento S1
-- **C:** Continuar con el último agricultor de la sesión
-
-Resultado: `farmerId` guardado en `useCampaignSessionStore`.
+### 3. Identificación del productor
+Desde la pestaña **Productores**: buscar en la lista offline o registrar uno nuevo
+(`productores/nuevo.tsx` → consentimiento → S_REG). Ver el flujo 6.
 
 ### 4. Flujo de encuesta (offline-first)
 
-1. `orchestrator.tsx` aplana preguntas con `flattenSections`.
-2. `QuestionRenderer` selecciona el input correcto según `question.type`.
+1. Desde la ficha, «Aplicar» abre `instrument/[id]/start.tsx` con el contexto
+   (`farmerId`/`farmId`/`farmCropId`); `beginSurvey()` crea el borrador local.
+2. `QuestionScreen` aplana preguntas con `flattenSections`; `QuestionRenderer` elige el input.
 3. Cada respuesta se guarda debounced (250ms) en SQLite via `useInstrumentSurveyStore`.
 4. Al finalizar: `surveyDraftStore.markCompleted()` + `syncQueue.enqueue()`.
-5. Si hay red → sync inmediato. Si no → queda en cola.
+5. Si hay red → sync inmediato. Si no → queda en cola. Al terminar se vuelve a la ficha.
 
 ### 5. Borradores y reanudación
 
-`drafts/` tab muestra encuestas con `status = draft`. Al seleccionar una, `orchestrator.tsx` reanuda desde la última pregunta respondida.
+`drafts/` lista las encuestas con `status = draft`; al seleccionar una, la pantalla de pregunta
+reanuda desde la última respondida (`resumeIndex`). Un borrador de campaña heredado
+(`campaignSessionId` en SQLite, anterior al spec 104) se reanuda anclado al productor de su sesión
+(`lib/legacyCampaignDraft.ts`); sin productor, como un borrador sin contexto (un S_REG, en modo
+registro).
+
+**Datos heredados de campañas en la cola (spec 104, etapa C):** `sync/legacyCampaignIngest.ts`.
+Las encuestas con `campaignSessionId` se envían sin sesión ni paso, ancladas al productor del
+borrador o, si falta, al de su sesión (leído de `pending_sessions` y de las encuestas hermanas);
+sin productor conocido se envían igual, sin productor. Una constancia anclada a una sesión se
+envía anclada al productor de la sesión (si es provisional, espera sin contar intento); sin
+productor queda en `failed_validation` con un mensaje explícito. Un `skip-step` heredado queda en
+`failed_validation` con un mensaje explícito (no lleva respuestas). Nada de esto corta la corrida.
 
 ---
 
 ### 6. Flujo por productor (spec 103, H6)
 
-Pestaña **Productores** (entrada por defecto, `DEFAULT_ENTRY_ROUTE`); «Campañas» convive hasta H8.
-- **Foto de cobertura:** `refresh()` («Actualizar») descarga campañas, `GET /api/coverage/farmers/snapshot`, la unión de instrumentos (campañas + `memberIds` de las columnas) y reemplaza todo al final; un instrumento de cobertura que falla se omite. Tras un sync que sacó entradas de la cola se refresca sola (`refreshCoverageSnapshot`). Guardada en SQLite: `coverage_snapshot` y `farmer_coverage_cache` (m0015) vía `storage/coverageCache.ts`.
+Pestaña **Productores** (entrada por defecto, `DEFAULT_ENTRY_ROUTE`); «Campañas» se retiró en el spec 104.
+- **Foto de cobertura:** `refresh()` («Actualizar») descarga `GET /api/coverage/farmers/snapshot`, los instrumentos de la unión de `memberIds` de las columnas (más S_REG/S1/S2) y reemplaza todo al final; un instrumento de cobertura que falla se omite. Tras un sync que sacó entradas de la cola se refresca sola (`refreshCoverageSnapshot`). Guardada en SQLite: `coverage_snapshot` y `farmer_coverage_cache` (m0015) vía `storage/coverageCache.ts`.
 - **Superposición local (DM5):** `lib/coverageOverlay.ts` suma lo aplicado en el dispositivo sobre la foto («aplicado en este dispositivo»), sin doble conteo; `lib/applyTargets.ts` decide «Aplicar» / «Aplicar de nuevo» / sin acción (DM8: productor sin finca o provisional no tiene acción en finca ni cultivo).
-- **Encuesta anclada:** `start.tsx` recibe `farmerId`/`farmId`/`farmCropId` por parámetros (`lib/surveyAnchor.ts`), sin `campaignSessionId`; al terminar o salir vuelve a la ficha (`lib/productorNavigation.ts`). La sesión de campaña en memoria no se resetea.
-- **Alta de productor nuevo:** `productores/nuevo.tsx` → consentimiento (se guarda ya, anclado al S_REG, sin encolar) → S_REG → `lib/registrationCompletion.ts` (id `local_farmer_*`, colisión de documento) → ficha. Al cerrar se encola la constancia. Un S_REG sin sesión ni productor reanudado desde Borradores se cierra igual. `useInstrumentSurveyStore.registro` marca este modo y `initializeSurvey` lo limpia.
-- **Consentimiento sin sesión:** `lib/consentAnchor.ts` y `lib/saveAnchoredConsent.ts`; `SyncQueueService.processConsentEntry` envía `farmerId` o `surveyId` (traducido a `backendSurveyId`) y **difiere sin contar intento** mientras la encuesta ancla no exista en el backend.
+- **Encuesta anclada:** `start.tsx` recibe `farmerId`/`farmId`/`farmCropId` por parámetros (`lib/surveyAnchor.ts`); al terminar o salir vuelve a la ficha (`lib/productorNavigation.ts`).
+- **Alta de productor nuevo:** `productores/nuevo.tsx` → consentimiento (se guarda ya, anclado al S_REG, sin encolar) → S_REG → `lib/registrationCompletion.ts` (id `local_farmer_*`, colisión de documento) → ficha. Al cerrar se encola la constancia. Un S_REG sin productor reanudado desde Borradores se cierra igual. `useInstrumentSurveyStore.registro` marca este modo y `initializeSurvey` lo limpia.
+- **Consentimiento:** `lib/consentAnchor.ts` y `lib/saveAnchoredConsent.ts`; `SyncQueueService.processConsentEntry` envía `farmerId` o `surveyId` (traducido a `backendSurveyId`) y **difiere sin contar intento** mientras la encuesta ancla no exista en el backend o el productor sea provisional.
 - **Sync:** `materializeSurvey` envía `farmId`/`farmCropId` (un cultivo sin finca no se envía); `applyResolvedExtraction` remapea el productor provisional en la foto y en las constancias.
 - Sale por OTA (sin módulos nativos). Pruebas: `src/__tests__/e2e-103-*.test.ts` y `docs/testing/test-103-encuestador-movil-productor.md`.
 
@@ -362,7 +374,7 @@ Tests existentes:
 - `surveyDraftStore.test.ts`
 - `SyncQueueService.test.ts`
 
-El test E2E cubre: login → campaña → pre-encuesta → responder → kill de app → retomar borrador → modo avión → sync al reconectar.
+El test E2E de Maestro (`e2e/pollster-flow.yaml`) recorría login → campaña → pre-encuesta → responder → kill de app → retomar borrador → modo avión → sync al reconectar. **Está obsoleto desde el spec 104 (etapa C):** ya no existen la pestaña «Campañas» ni la pre-encuesta; queda pendiente reescribirlo sobre la ficha del productor.
 
 No borrar ni modificar tests existentes sin instrucción explícita.
 
