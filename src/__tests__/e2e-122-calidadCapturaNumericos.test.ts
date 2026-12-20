@@ -417,3 +417,51 @@ describe('C24 — instrumento en caché sin los campos nuevos', () => {
     expect(rangeModule().rangeForAnswer(old, a('ph', { numericValue: 1 }))).toBeNull();
   });
 });
+
+// ═══ C26 — valor leído bajo el campo (D23) ═══════════════════════════════════
+
+describe('C26 — valor leído', () => {
+  const hint = (text: string): string | null => {
+    const path = '../lib/interpretedValue';
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const mod = require(path) as { interpretedValueHint(t: string): string | null };
+    return mod.interpretedValueHint(text);
+  };
+
+  it('C26 — con separador muestra lo que se guardará, sin separador de miles', () => {
+    const cases: [string, string][] = [
+      ['1.500', 'Se guardará: 1,5'],
+      ['1,500', 'Se guardará: 1,5'],
+      ['800.000', 'Se guardará: 800'],
+      ['6,5', 'Se guardará: 6,5'],
+      ['1.500,25', 'Se guardará: 1500,25'],
+      ['1.234.567', 'Se guardará: 1234567'],
+      ['6 5', 'Se guardará: 65'],
+      ['-0,5', 'Se guardará: -0,5'],
+    ];
+    for (const [text, expected] of cases) {
+      expect([text, hint(text)]).toEqual([text, expected]);
+    }
+  });
+
+  it('C26 — vacío, signo solo o solo dígitos no muestran nada', () => {
+    for (const text of ['', ' ', '-', '1500', '-3', '0']) {
+      expect([text, hint(text)]).toEqual([text, null]);
+    }
+  });
+
+  it('C26 — un texto ilegible avisa en vez de perderse en silencio', () => {
+    for (const text of ['6,,5', '1.2.3', '12a']) {
+      expect([text, hint(text)]).toEqual([text, 'No se reconoce el número']);
+    }
+  });
+
+  it('C26 — los dos campos numéricos usan el aviso', () => {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const { readFileSync } = require('node:fs') as { readFileSync(p: string, e: string): string };
+    for (const name of ['NumericInput', 'NumericWithUnitInput']) {
+      const source = readFileSync(`${__dirname}/../components/inputs/${name}.tsx`, 'utf8');
+      expect([name, source.includes('interpretedValueHint(')]).toEqual([name, true]);
+    }
+  });
+});
