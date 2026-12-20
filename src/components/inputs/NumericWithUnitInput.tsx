@@ -5,6 +5,7 @@ import { Fonts } from "../../theme/fonts";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeColors } from "../../theme/colors";
 import type { InstrumentDraftAnswer, InstrumentOption } from "../../types/instrument";
+import { parseDecimalInput } from "../../lib/parseDecimalInput";
 import { missingNumericWithUnitPart } from "../../lib/isAnswerConsistent";
 
 interface Props {
@@ -33,8 +34,8 @@ export function NumericWithUnitInput({
       onChange({ questionId, optionId: selectedUnitId });
       return;
     }
-    const parsed = parseFloat(text);
-    if (!isNaN(parsed)) {
+    const parsed = parseDecimalInput(text);
+    if (parsed !== undefined) {
       onChange({ questionId, numericValue: parsed, optionId: selectedUnitId });
     } else {
       onChange({ questionId, optionId: selectedUnitId });
