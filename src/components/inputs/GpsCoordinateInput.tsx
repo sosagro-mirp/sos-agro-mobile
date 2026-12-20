@@ -14,6 +14,7 @@ import { Fonts } from "../../theme/fonts";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeColors } from "../../theme/colors";
 import type { InstrumentDraftAnswer } from "../../types/instrument";
+import { parseDecimalInput } from "../../lib/parseDecimalInput";
 
 type GpsState = "idle" | "requesting" | "obtained" | "error";
 
@@ -99,8 +100,8 @@ export function GpsCoordinateInput({
       onChange({ questionId });
       return;
     }
-    const parsed = parseFloat(text);
-    if (!isNaN(parsed)) {
+    const parsed = parseDecimalInput(text);
+    if (parsed !== undefined) {
       onChange({ questionId, numericValue: parsed });
     } else {
       onChange({ questionId });
