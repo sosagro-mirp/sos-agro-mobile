@@ -5,6 +5,24 @@
 
 @AGENTS.md
 
+## Inicialización de sesión
+
+1. Leer este archivo completo.
+2. Si la sesión se abrió directamente en este repositorio y no en la raíz del
+   ecosistema, leer también `../CLAUDE.md` y avisar al usuario de que el flujo de
+   specs se gestiona desde allí.
+3. Ejecutar `git status` y confirmar la rama actual.
+
+---
+
+## Flujo de trabajo
+
+Los modos de trabajo, specs, diseño, agentes, pruebas manuales, reglas de git y
+acciones prohibidas generales viven en el `CLAUDE.md` de la raíz del ecosistema
+(`../CLAUDE.md`) y aplican también aquí. Los specs están en `../spec/`.
+
+---
+
 ## Reglas generales
 
 - Toda la comunicación con el usuario debe ser en español.
@@ -37,7 +55,7 @@ Es la herramienta principal para trabajo en campo. La aplicación web es complem
 └── mobile/     # Esta app — React Native + Expo (offline-first)
 ```
 
-> **Estructura de git:** Este directorio (`mobile/`) es un repositorio git **independiente y autónomo**. El directorio raíz `01-SOSAgro/` **no es un repositorio git** y nunca debe serlo. No hay monorepo ni submódulos.
+> **Estructura de git:** Este directorio (`mobile/`) es un repositorio git **independiente y autónomo**. La raíz `01-SOSAgro/` es un repositorio aparte, solo de documentación, que ignora esta carpeta. No hay monorepo ni submódulos.
 
 ---
 
@@ -376,7 +394,8 @@ Tests existentes:
 
 El test E2E de Maestro (`e2e/pollster-flow.yaml`) recorría login → campaña → pre-encuesta → responder → kill de app → retomar borrador → modo avión → sync al reconectar. **Está obsoleto desde el spec 104 (etapa C):** ya no existen la pestaña «Campañas» ni la pre-encuesta; queda pendiente reescribirlo sobre la ficha del productor.
 
-No borrar ni modificar tests existentes sin instrucción explícita.
+No borrar ni modificar tests existentes sin instrucción explícita. Las pruebas de
+un spec se escriben al redactarlo, en rojo (`e2e-NNN-slug.test.ts`).
 
 ### Canal OTA (expo-updates)
 
@@ -448,36 +467,36 @@ fallo de configuración, dependencias o de las primeras fases de Gradle debería
 
 ---
 
-## Specs de funcionalidades
+## Ejecución local y pruebas autónomas
 
-- Carpeta: `spec/` en la raíz del ecosistema (`../spec/` desde este repositorio).
-  Todos los specs viven ahí, sin importar cuántos repositorios afecten —
-  ver el `CLAUDE.md` raíz. Este repositorio ya no tiene una carpeta `specs/` propia.
-- Nomenclatura: `NN_slug_descriptivo.md` (ej. `57_mejoras_post_lanzamiento_mobile.md`),
-  con numeración continua compartida por todo el ecosistema.
-- Antes de implementar, el spec debe estar aprobado por el usuario.
-- Los specs completados **no se borran**; se marcan con `[DONE]` en el título.
+> Lo que Claude necesita para levantar y probar este repositorio en modo remoto,
+> celular o autónomo. En modo normal lo levanta el usuario.
+
+| Proceso | Comando | Puerto o dispositivo | Cómo detenerlo |
+|---------|---------|----------------------|----------------|
+| Metro | `pnpm start` | `8081` | Detener la tarea o el PID registrado |
+| Emulador Android | `emulator -avd <nombre>` (`emulator -list-avds` los muestra) | `emulator-5554` | `adb -s emulator-5554 emu kill` |
+| App en el emulador | `pnpm android` | — | Detener la tarea de Metro |
+| API de la que depende | Ver `../backend/CLAUDE.md` | `3000` | — |
+
+- Probar primero en Expo Go, con las limitaciones descritas en "Comandos".
+- **Modo remoto:** simulador en el equipo local, con Metro y la API por el túnel
+  SSH. `expo start --tunnel` publica Metro en internet: pedir confirmación.
+- Comandos útiles: `adb devices`, `adb exec-out screencap -p > captura.png`,
+  `adb logcat`.
 
 ---
 
-## Nuevas funcionalidades
+## Al implementar en este repositorio
 
-### Antes de implementar
-
-1. Analizar impacto en:
-   - El flujo offline (¿requiere datos pre-descargados?)
-   - El schema SQLite (¿necesita migración Drizzle?)
-   - La cola de sync (¿cambia el payload al backend?)
-2. Usar el subagente `architect` para el plan (fases y archivos; **sin código**).
-3. Guardar el plan en `../spec/` (raíz del ecosistema).
-4. Esperar aprobación del usuario.
-5. Crear rama nueva desde `development`.
-
-### Durante la implementación
-
-- Trabajar fase por fase según el spec.
-- Reportar bloqueantes no previstos antes de improvisar.
-- Ante cualquier cambio en el schema SQLite, generar migración con `pnpm drizzle-kit generate`.
+- Analizar antes el impacto en:
+  - El flujo offline (¿requiere datos pre-descargados?)
+  - El schema SQLite (¿necesita migración Drizzle?)
+  - La cola de sync (¿cambia el payload al backend?)
+- Ante cualquier cambio en el schema SQLite, generar la migración con
+  `pnpm drizzle-kit generate`.
+- Para toda pantalla, seguir la skill `maquetar-ui` de la raíz, desde un diseño
+  aprobado.
 
 ---
 
@@ -487,7 +506,7 @@ fallo de configuración, dependencias o de las primeras fases de Gradle debería
 
 - Borrar archivos o carpetas.
 - Ejecutar `eas build --profile production` sin confirmación explícita.
-- Hacer push a `main` o `development` directamente.
+- Hacer push o merge a `main`, o push a `development`.
 - Modificar `eas.json` sin avisar (afecta builds distribuidos).
 - Instalar dependencias nuevas sin mencionarlo.
 - Commitear archivos `.env*` reales.
@@ -495,31 +514,7 @@ fallo de configuración, dependencias o de las primeras fases de Gradle debería
 
 ---
 
-## Git — Branching & Commits
+## Git
 
-### Estructura de ramas
-
-| Propósito | Prefijo | Ejemplo |
-|-----------|---------|---------|
-| Nueva funcionalidad o spec | `feature/` | `feature/background-sync` |
-| Corrección de bug | `bug/` | `bug/offline-queue-retry` |
-| Preparación de release | `deploy/` | `deploy/v1.0.0-android` |
-
-- `main` — producción; solo recibe merges desde `deploy/`.
-- `development` — integración; `feature/` y `bug/` se desprenden de aquí.
-- Al mergear a `development`, eliminar la rama inmediatamente.
-
-### Commits (Conventional Commits, en inglés)
-
-```
-<type>(<scope>): <short description>
-```
-
-Tipos válidos: `feat`, `fix`, `refactor`, `chore`, `docs`, `test`, `style`, `perf`, `ci`.
-
-Ejemplos:
-```
-feat(sync): add exponential backoff for failed sync entries
-fix(offline): prevent duplicate entries in sync queue on reconnect
-chore(schema): add otherText column to responses table
-```
+Las ramas y los commits siguen el `CLAUDE.md` de la raíz. Scopes habituales:
+`sync`, `offline`, `inputs`, `auth`, `schema`.
