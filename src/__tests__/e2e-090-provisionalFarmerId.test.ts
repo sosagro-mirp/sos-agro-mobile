@@ -39,19 +39,19 @@ describe('resolveDraftFarmerId', () => {
   it('resuelve el UUID real por el documento del agricultor', async () => {
     const resultado = await resolveDraftFarmerId(
       LOCAL,
-      cache({ [LOCAL]: '3525017' }, { '3525017': REAL }),
+      cache({ [LOCAL]: '900000001' }, { '900000001': REAL }),
     );
     expect(resultado).toBe(REAL);
   });
 
   // ─── Criterio 3: si no lo sabe, se omite el campo ─────────────────────────
   it('omite el campo cuando la caché no conoce el documento', async () => {
-    const resultado = await resolveDraftFarmerId(LOCAL, cache({ [LOCAL]: '3525017' }, {}));
+    const resultado = await resolveDraftFarmerId(LOCAL, cache({ [LOCAL]: '900000001' }, {}));
     expect(resultado).toBeUndefined();
   });
 
   it('omite el campo cuando el provisional no tiene documento en la caché', async () => {
-    const resultado = await resolveDraftFarmerId(LOCAL, cache({}, { '3525017': REAL }));
+    const resultado = await resolveDraftFarmerId(LOCAL, cache({}, { '900000001': REAL }));
     expect(resultado).toBeUndefined();
   });
 
@@ -59,7 +59,7 @@ describe('resolveDraftFarmerId', () => {
     const otroLocal = 'local_farmer_aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
     const resultado = await resolveDraftFarmerId(
       LOCAL,
-      cache({ [LOCAL]: '3525017' }, { '3525017': otroLocal }),
+      cache({ [LOCAL]: '900000001' }, { '900000001': otroLocal }),
     );
     expect(resultado).toBeUndefined();
   });

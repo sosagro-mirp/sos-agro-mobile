@@ -43,7 +43,7 @@ describe("mergeCompletedSurveys", () => {
     status: "completed",
     syncFailed: false,
     farmerName: "Ana Pérez",
-    farmerDocumentId: "3525017",
+    farmerDocumentId: "900000001",
     instrumentName: "Caracterización de café",
     responseCount: 5,
     createdAt: "2026-09-22T08:00:00.000Z",
