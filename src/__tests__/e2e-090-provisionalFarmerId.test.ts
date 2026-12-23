@@ -17,7 +17,7 @@
 import { resolveDraftFarmerId } from '../sync/resolveDraftFarmerId';
 import { describeProvisionalFarmerRecovery } from '../lib/describeFailedSyncCause';
 
-const REAL = 'd0fcfb80-68c7-43aa-b1f0-bafe47b14883';
+const REAL = '00000000-0000-4000-8000-000000000090';
 const LOCAL = 'local_farmer_2f9c1d7e-1a2b-4c3d-9e8f-5a6b7c8d9e0f';
 
 // La caché responde por id (para averiguar el documento del provisional) y por
